@@ -685,4 +685,4 @@ scrolledwindow:focus {
 .yr-shorts-seek { padding: 0 2px 0; }
 .yr-shorts-seek trough { min-height: 3px; border-radius: 0; background: alpha(white, 0.4); }
 .yr-shorts-seek highlight { min-height: 3px; border-radius: 0; background: @yr_accent; }
-.yr-shorts-seek slider { min-height: 12px; min-width: 12px; border-radius: 99px; background: white; border: none; box-shadow: none; }
+.yr-shorts-seek slider { margin: 0; padding: 0; min-height: 16px; min-width: 16px; border-radius: 99px; background: white; border: none; box-shadow: none; }

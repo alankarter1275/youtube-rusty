@@ -6882,15 +6882,21 @@ mod shorts_ui_tests {
         click_at(vx, vy, "1");
         wait_until(Duration::from_secs(10), || w.shorts_view.progress.is_visible());
         assert!(w.shorts_view.progress.is_sensitive());
+        wait_until(Duration::from_secs(10), || w.shorts_view.progress.width() > 100 && w.shorts_view.progress.height() > 0);
         let seek = w.shorts_view.progress.compute_bounds(&w.window).unwrap();
         let sy = (seek.y() + seek.height() / 2.0) as i32;
-        let start = (seek.x() + seek.width() * 0.25) as i32;
+        // Grab the actual thumb, rather than the trough. Let GTK process each
+        // step as it would for a human drag (xdotool otherwise fires all at once).
+        let fraction = w.shorts_view.progress.value();
+        let start = (seek.x() + 8.0 + (seek.width() - 16.0) * fraction as f32) as i32;
         let end = (seek.x() + seek.width() * 0.75) as i32;
-        let status = std::process::Command::new("xdotool").args([
-            "mousemove", "--sync", "--window", &id, &start.to_string(), &sy.to_string(),
-            "mousedown", "1", "mousemove", "--sync", "--window", &id, &end.to_string(), &sy.to_string(), "mouseup", "1",
-        ]).status().unwrap();
-        assert!(status.success());
+        let xdo = |args: &[&str]| { assert!(std::process::Command::new("xdotool").args(args).status().unwrap().success()); };
+        let ctx = glib::MainContext::default();
+        xdo(&["mousemove", "--sync", "--window", &id, &start.to_string(), &sy.to_string(), "mousedown", "1"]);
+        while ctx.pending() { ctx.iteration(false); }
+        xdo(&["mousemove", "--sync", "--window", &id, &end.to_string(), &sy.to_string()]);
+        while ctx.pending() { ctx.iteration(false); }
+        xdo(&["mouseup", "1"]);
         wait_until(Duration::from_secs(10), || w.mpv_pos.get() > 1.1);
         assert!(w.shorts_view.progress.is_visible(), "dragging should leave playback paused");
         click_at(vx, vy, "1");
