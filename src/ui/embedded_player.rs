@@ -164,6 +164,8 @@ impl EmbeddedPlayer {
         area.set_vexpand(portrait);
         area.set_auto_render(false);
         if portrait {
+            area.add_css_class("yr-shorts-screen");
+            area.set_overflow(gtk4::Overflow::Hidden);
             let frame = gtk4::AspectFrame::new(0.5, 0.5, 9.0 / 16.0, false);
             frame.set_hexpand(true);
             frame.set_vexpand(true);

@@ -6828,6 +6828,15 @@ mod shorts_ui_tests {
         assert!(w.queue_overlay_host.is_visible());
         assert!(w.player_card.is_empty());
         assert!(w.embedded_player.borrow().is_none(), "close must release the player");
+        w.play_queue_from(vec![item("back-test", true)], 0, Quality::P360, true);
+        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("shorts"));
+        w.go_back();
+        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("browse"), "header back restores browsing");
+        assert!(w.player_card.is_empty());
+        w.play_queue_from(vec![item("nav-test", true)], 0, Quality::P360, true);
+        w.reset_nav_root(|| {});
+        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("browse"), "other navigation dismisses Shorts");
+        assert!(w.embedded_player.borrow().is_none());
         w.player_card.set_queue(vec![item("long", false)], 0, false);
         assert!(!w.use_embedded_player(), "normal videos must stay external");
         w.window.close();
