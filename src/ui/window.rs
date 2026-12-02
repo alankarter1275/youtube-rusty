@@ -6894,8 +6894,14 @@ mod shorts_ui_tests {
         assert!(w.shorts_view.progress.is_visible(), "dragging should leave playback paused");
         click_at(vx, vy, "1");
         wait_until(Duration::from_secs(10), || !w.shorts_view.progress.is_visible());
-        w.reset_nav_root(|| {});
+        w.load_playlists_overview();
         assert!(w.shorts_view.root.is_visible(), "wide navigation must not stop Shorts");
+        assert!(matches!(*w.active_view.borrow(), ActiveView::Playlists));
+        assert_eq!(w.playback_seq.get(), first_seq);
+        let nav = w.nav_view.compute_bounds(&w.window).unwrap();
+        assert!(nav.width() > 300.0, "browsing must have usable width");
+        click_at((nav.x() + nav.width() / 2.0) as i32, (nav.y() + nav.height() / 2.0) as i32, "5");
+        assert_eq!(w.player_card.current_idx(), 0, "scrolling the browsing area must not change Shorts");
         click_at(vx, vy, "5");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 1);
         std::thread::sleep(Duration::from_millis(300));
@@ -6922,15 +6928,14 @@ mod shorts_ui_tests {
         w.shorts_eof();
         assert_eq!(w.player_card.current_idx(), 1);
         assert!(!w.shorts_waiting_for_page.get());
-        // The narrow layout takes only the content area without recreating GL.
-        w.is_compact.set(true);
+        // A real window resize enters and leaves the compact presentation
+        // without detaching or restarting the live GL player.
         let seq = w.playback_seq.get();
-        w.update_shorts_layout();
-        assert!(!w.nav_view.is_visible());
+        assert!(std::process::Command::new("xdotool").args(["windowsize", &id, "600", "780"]).status().unwrap().success());
+        wait_until(Duration::from_secs(10), || w.is_compact.get() && !w.nav_view.is_visible());
         assert!(w.shorts_view.root.is_visible());
-        w.is_compact.set(false);
-        w.update_shorts_layout();
-        assert!(w.nav_view.is_visible());
+        assert!(std::process::Command::new("xdotool").args(["windowsize", &id, "1240", "780"]).status().unwrap().success());
+        wait_until(Duration::from_secs(10), || !w.is_compact.get() && w.nav_view.is_visible());
         assert_eq!(w.playback_seq.get(), seq, "resizing must not restart playback");
         w.shorts_view.close.emit_clicked();
         assert!(!w.shorts_view.root.is_visible());
