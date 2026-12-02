@@ -110,6 +110,6 @@ jobs:
           import base64, zlib
           from pathlib import Path
           data = base64.b64encode(zlib.compress(Path("Cargo.lock").read_bytes(), 9)).decode()
-          for i in range(0, len(data), 6000):
-              print(f"::notice title=rusty-lock-{i // 6000:03}::{data[i:i+6000]}")
+          for i in range(0, len(data), 3000):
+              print(f"::notice title=rusty-lock-{i // 3000:03}::{data[i:i+3000]}")
           PY
