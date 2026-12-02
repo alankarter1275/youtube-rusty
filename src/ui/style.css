@@ -668,3 +668,44 @@ scrolledwindow:focus {
   border-radius: 10px;
   box-shadow: 0 8px 28px alpha(black, 0.35);
 }
+
+/* Shorts are a proper content page, not another floating player card. */
+.yr-shorts-page { background: @yr_bg; }
+.yr-shorts-header { padding: 14px 24px 6px; }
+.yr-shorts-heading {
+  font-family: "Playfair Display", "DejaVu Serif", serif;
+  font-size: 20px;
+  font-weight: 500;
+  color: @yr_text;
+}
+.yr-shorts-back {
+  background: transparent;
+  border: 1px solid alpha(@yr_text, 0.16);
+  border-radius: 18px;
+  color: @yr_text2;
+  box-shadow: none;
+  padding: 6px 12px;
+  min-height: 24px;
+}
+.yr-shorts-back:hover { background: alpha(@yr_text, 0.08); color: @yr_text; }
+.yr-shorts-count, .yr-shorts-status { font-size: 12px; color: @yr_text2; }
+.yr-shorts-body { padding: 4px 16px 14px; }
+.yr-shorts-video { background: #090807; border-radius: 14px; }
+.yr-shorts-title { margin-top: 10px; font-size: 15px; font-weight: 600; color: @yr_text; }
+.yr-shorts-channel { margin-top: 2px; margin-bottom: 8px; font-size: 12px; color: @yr_text2; }
+.yr-shorts-progress trough { min-height: 3px; border-radius: 4px; background: alpha(@yr_text, 0.15); }
+.yr-shorts-progress progress { min-height: 3px; border-radius: 4px; background: @yr_accent; }
+.yr-shorts-controls { margin-top: 8px; }
+.yr-shorts-control {
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid alpha(@yr_text, 0.12);
+  background: alpha(@yr_text, 0.06);
+  color: @yr_text;
+  box-shadow: none;
+}
+.yr-shorts-control:hover { background: alpha(@yr_text, 0.13); }
+.yr-shorts-play { background: @yr_accent; color: @yr_on_accent; border: none; }
+.yr-shorts-play:hover { background: @yr_accent_hi; }

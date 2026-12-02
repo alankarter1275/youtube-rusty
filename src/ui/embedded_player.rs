@@ -112,12 +112,21 @@ impl EmbeddedPlayer {
         }
 
         let root = GtkBox::new(Orientation::Vertical, 0);
-        root.set_halign(Align::End);
-        root.set_valign(Align::Start);
-        root.set_margin_top(12);
-        root.set_margin_end(12);
-        root.set_width_request(if portrait { 216 } else { 480 });
-        root.add_css_class("yr-embedded-player");
+        if portrait {
+            root.set_halign(Align::Fill);
+            root.set_valign(Align::Fill);
+            root.set_hexpand(true);
+            root.set_vexpand(true);
+            root.add_css_class("yr-shorts-video");
+            root.set_overflow(gtk4::Overflow::Hidden);
+        } else {
+            root.set_halign(Align::End);
+            root.set_valign(Align::Start);
+            root.set_margin_top(12);
+            root.set_margin_end(12);
+            root.set_width_request(480);
+            root.add_css_class("yr-embedded-player");
+        }
         root.set_visible(false);
         let header = GtkBox::new(Orientation::Horizontal, 8);
         header.set_margin_start(10);
@@ -149,12 +158,21 @@ impl EmbeddedPlayer {
         header.append(&back);
         header.append(&forward);
         header.append(&close);
-        root.append(&header);
+        if !portrait { root.append(&header); }
         let area = GLArea::new();
-        if portrait { area.set_size_request(216, 384); } else { area.set_size_request(480, 270); }
         area.set_hexpand(true);
+        area.set_vexpand(portrait);
         area.set_auto_render(false);
-        root.append(&area);
+        if portrait {
+            let frame = gtk4::AspectFrame::new(0.5, 0.5, 9.0 / 16.0, false);
+            frame.set_hexpand(true);
+            frame.set_vexpand(true);
+            frame.set_child(Some(&area));
+            root.append(&frame);
+        } else {
+            area.set_size_request(480, 270);
+            root.append(&area);
+        }
 
         // Bounded notifications coalesce frames and never touch GTK from mpv threads.
         let native_display_status = Rc::new(Cell::new("not_attempted"));
@@ -282,6 +300,7 @@ impl EmbeddedPlayer {
     pub fn set_status(&self, text: &str) { self.status.set_text(text); }
     pub fn stop(&self) { let _ = self.engine.stop(); self.root.set_visible(false); }
     pub fn toggle_pause(&self) { let _ = self.engine.set_paused(!self.engine.is_paused()); }
+    pub fn seek_relative(&self, seconds: f64) { let _ = self.engine.seek_relative(seconds); }
     pub fn set_hwdec(&self, enabled: bool) { let _ = self.engine.set_property("hwdec", if enabled { "auto-safe" } else { "no" }); }
     pub fn load(&self, stream: &ResolvedPlayback) -> Result<(), String> {
         // Reapply per-item headers and video selection; never retain the last item's values.
@@ -377,7 +396,7 @@ mod tests {
         for item in 0..2 {
             let (tx, rx) = async_channel::unbounded();
             let player = EmbeddedPlayer::new_shorts(false, tx).unwrap();
-            assert_eq!(player.root.width_request(), 216);
+            assert!(player.root.has_css_class("yr-shorts-video"));
             overlay.add_overlay(&player.root);
             player.root.set_visible(true);
             player.load(&stream).unwrap();

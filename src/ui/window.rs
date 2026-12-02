@@ -160,6 +160,12 @@ pub struct MainWindow {
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     content_overlay: Overlay,
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    content_stack: gtk4::Stack,
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    shorts_view: crate::ui::shorts_view::ShortsView,
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    queue_overlay_host: GtkBox,
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     embedded_player: RefCell<Option<Rc<crate::ui::embedded_player::EmbeddedPlayer>>>,
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     shorts_external_fallback: Cell<bool>,
@@ -623,6 +629,23 @@ impl MainWindow {
         let content_overlay = Overlay::new();
         content_overlay.set_hexpand(true);
         content_overlay.set_vexpand(true);
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        let shorts_view = crate::ui::shorts_view::ShortsView::new();
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        let content_stack = {
+            let stack = gtk4::Stack::new();
+            stack.set_hexpand(true);
+            stack.set_vexpand(true);
+            stack.set_hhomogeneous(false);
+            stack.set_vhomogeneous(false);
+            stack.add_named(&nav_view, Some("browse"));
+            stack.add_named(&shorts_view.root, Some("shorts"));
+            stack.set_visible_child_name("browse");
+            stack
+        };
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        content_overlay.set_child(Some(&content_stack));
+        #[cfg(not(all(feature = "embedded-player", target_os = "linux")))]
         content_overlay.set_child(Some(&nav_view));
 
         let search_suggest_box = GtkBox::new(Orientation::Vertical, 2);
@@ -644,6 +667,16 @@ impl MainWindow {
         content_overlay.add_overlay(&search_dropdown_clamp);
 
         let player_card = PlayerCard::new(image_loader.clone());
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        let queue_overlay_host = {
+            let host = GtkBox::new(Orientation::Vertical, 0);
+            host.set_halign(Align::End);
+            host.set_valign(Align::End);
+            host.append(&player_card.root);
+            content_overlay.add_overlay(&host);
+            host
+        };
+        #[cfg(not(all(feature = "embedded-player", target_os = "linux")))]
         content_overlay.add_overlay(&player_card.root);
 
         // Bottom Navigation Bar for Narrow Breakpoint (<= 600px)
@@ -775,6 +808,12 @@ impl MainWindow {
             player_card,
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
             content_overlay,
+            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+            content_stack,
+            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+            shorts_view,
+            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+            queue_overlay_host,
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
             embedded_player: RefCell::new(None),
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
@@ -1043,6 +1082,8 @@ impl MainWindow {
                         w.rail.container.set_visible(!narrow);
                         b_bar.set_visible(narrow);
                         w.player_card.set_narrow_mode(narrow);
+                        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+                        w.queue_overlay_host.set_halign(if narrow { Align::Fill } else { Align::End });
                         w.apply_side_margins();
                         w.update_flow_columns();
                         w.notify_channels_layout(narrow, compact, g_cols, s_cols);
@@ -1421,10 +1462,16 @@ impl MainWindow {
             .map(|t| t.as_str() != "home")
             .unwrap_or(false);
         let has_history = !self.nav_history.borrow().is_empty();
-        self.back_btn.set_visible(on_subpage || has_history);
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        let shorts_visible = self.content_stack.visible_child_name().as_deref() == Some("shorts");
+        #[cfg(not(all(feature = "embedded-player", target_os = "linux")))]
+        let shorts_visible = false;
+        self.back_btn.set_visible(shorts_visible || on_subpage || has_history);
     }
 
     fn reset_nav_root<F: FnOnce()>(&self, action: F) {
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        self.dismiss_shorts_for_navigation();
         self.nav_history.borrow_mut().clear();
         self.channel_over_transient_home.set(false);
         let prev = self.suppress_nav_push.replace(true);
@@ -1447,6 +1494,8 @@ impl MainWindow {
     }
 
     fn go_back(self: &Rc<Self>) {
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        if self.dismiss_shorts_for_navigation() { return; }
         self.defocus_search_bar();
         let on_subpage = self
             .nav_view
@@ -2264,7 +2313,11 @@ impl MainWindow {
                 return glib::Propagation::Stop;
             }
 
-            if (key == gdk::Key::Return || key == gdk::Key::KP_Enter) && !in_editable {
+            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+            let shorts_visible = w.content_stack.visible_child_name().as_deref() == Some("shorts");
+            #[cfg(not(all(feature = "embedded-player", target_os = "linux")))]
+            let shorts_visible = false;
+            if (key == gdk::Key::Return || key == gdk::Key::KP_Enter) && !in_editable && !shorts_visible {
                 let on_home = w
                     .nav_view
                     .visible_page()
@@ -2291,6 +2344,8 @@ impl MainWindow {
                     w.defocus_search_bar();
                     return glib::Propagation::Stop;
                 }
+                #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+                if shorts_visible { w.go_back(); return glib::Propagation::Stop; }
             }
 
             glib::Propagation::Proceed
@@ -2695,6 +2750,30 @@ impl MainWindow {
             }
         });
 
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        {
+            let card = self.player_card.clone();
+            self.shorts_view.back.connect_clicked(move |_| card.close_btn.emit_clicked());
+            let card = self.player_card.clone();
+            self.shorts_view.previous.connect_clicked(move |_| card.prev_btn.emit_clicked());
+            let card = self.player_card.clone();
+            self.shorts_view.play_pause.connect_clicked(move |_| card.play_pause_btn.emit_clicked());
+            let card = self.player_card.clone();
+            self.shorts_view.next.connect_clicked(move |_| card.next_btn.emit_clicked());
+            let weak = Rc::downgrade(self);
+            self.shorts_view.seek_back.connect_clicked(move |_| {
+                if let Some(w) = weak.upgrade() {
+                    if let Some(player) = w.embedded_player.borrow().as_ref() { player.seek_relative(-10.0); }
+                }
+            });
+            let weak = Rc::downgrade(self);
+            self.shorts_view.seek_forward.connect_clicked(move |_| {
+                if let Some(w) = weak.upgrade() {
+                    if let Some(player) = w.embedded_player.borrow().as_ref() { player.seek_relative(10.0); }
+                }
+            });
+        }
+
         // Player Card Controls Wiring (App-managed queue -> direct RustyPipe streams)
         let weak = Rc::downgrade(self);
         self.player_card.connect_play_pause(move || {
@@ -2773,6 +2852,8 @@ impl MainWindow {
                 w.player_card.set_loading(false);
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
                 w.retire_embedded_player();
+                #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+                w.show_browsing_content();
                 if let Some(session) = w.mpv_session.borrow().as_ref() {
                     session.stop();
                 }
@@ -2793,6 +2874,8 @@ impl MainWindow {
                 w.player_card.set_loading(false);
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
                 w.retire_embedded_player();
+                #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+                w.show_browsing_content();
                 if let Some(session) = w.mpv_session.borrow().as_ref() {
                     session.stop();
                 }
@@ -2807,6 +2890,8 @@ impl MainWindow {
                 w.player_card.set_loading(false);
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
                 w.retire_embedded_player();
+                #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+                w.show_browsing_content();
                 if let Some(session) = w.mpv_session.borrow().as_ref() {
                     session.stop();
                 }
@@ -3559,11 +3644,38 @@ impl MainWindow {
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn show_browsing_content(&self) {
+        self.content_stack.set_visible_child_name("browse");
+        self.queue_overlay_host.set_visible(true);
+        self.update_back_button_visibility();
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn dismiss_shorts_for_navigation(&self) -> bool {
+        if self.content_stack.visible_child_name().as_deref() != Some("shorts") { return false; }
+        self.player_card.close_btn.emit_clicked();
+        true
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn show_shorts_content(&self, video: &VideoSummary) {
+        self.shorts_view.set_item(video, self.player_card.current_idx(), self.player_card.queue_len());
+        self.shorts_view.set_status("Preparing video…");
+        self.queue_overlay_host.set_visible(false);
+        self.content_stack.set_visible_child_name("shorts");
+        self.update_back_button_visibility();
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     fn retire_embedded_player(&self) {
         let player = self.embedded_player.borrow_mut().take();
         if let Some(player) = player {
             player.stop();
-            self.content_overlay.remove_overlay(&player.root);
+            if player.root.parent().as_ref() == Some(self.shorts_view.video_slot.upcast_ref()) {
+                self.shorts_view.video_slot.remove(&player.root);
+            } else {
+                self.content_overlay.remove_overlay(&player.root);
+            }
         }
     }
 
@@ -3588,14 +3700,15 @@ impl MainWindow {
             NextAction::WaitForPage => {
                 self.shorts_waiting_for_page.set(true);
                 self.player_card.set_loading(true);
-                if let Some(player) = self.embedded_player.borrow().as_ref() { player.set_status("Loading more Shorts…"); }
+                self.shorts_view.set_status("Loading more Shorts…");
                 self.pump_queue_continuation();
             }
             NextAction::Finish => {
                 self.shorts_waiting_for_page.set(false);
                 self.player_card.set_playing(false);
                 self.player_card.set_loading(false);
-                if let Some(player) = self.embedded_player.borrow().as_ref() { player.set_status("End of Shorts queue"); }
+                self.shorts_view.set_status("End of Shorts queue");
+                self.shorts_view.set_playing(false);
             }
         }
     }
@@ -3619,6 +3732,7 @@ impl MainWindow {
         if self.settings_store.load().save_history { self.history_store.add(video.clone()); }
 
         let shorts = Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode();
+        if shorts { self.show_shorts_content(&video); } else { self.show_browsing_content(); }
         let (sender, receiver) = async_channel::unbounded();
         let hwdec = self.settings_store.load().hardware_decoding;
         let created = if shorts { EmbeddedPlayer::new_shorts(hwdec, sender) } else { EmbeddedPlayer::new(hwdec, sender) };
@@ -3626,7 +3740,8 @@ impl MainWindow {
             Ok(player) => player,
             Err(_) => { self.embedded_fallback("In-window player unavailable"); return; }
         };
-        self.content_overlay.add_overlay(&player.root);
+        if shorts { self.shorts_view.video_slot.append(&player.root); }
+        else { self.content_overlay.add_overlay(&player.root); }
         let weak = Rc::downgrade(self);
         player.close.connect_clicked(move |_| {
             if let Some(w) = weak.upgrade() { w.player_card.close_btn.emit_clicked(); }
@@ -3639,17 +3754,23 @@ impl MainWindow {
                 match event {
                     EmbeddedEvent::Loaded => {
                         w.player_card.set_loading(false);
-                        if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_status(if shorts { "Shorts · experimental" } else { "In-window player · experimental" }); }
+                        if shorts { w.shorts_view.set_status("Playing"); }
+                        else if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_status("In-window player · experimental"); }
                     }
                     EmbeddedEvent::Position(pos) => {
                         w.mpv_pos.set(pos);
                         w.player_card.set_progress(pos, w.mpv_duration.get());
+                        if shorts { w.shorts_view.set_progress(pos, w.mpv_duration.get()); }
                     }
                     EmbeddedEvent::Duration(dur) if dur > 0.0 => {
                         w.mpv_duration.set(dur);
                         w.player_card.set_progress(w.mpv_pos.get(), dur);
+                        if shorts { w.shorts_view.set_progress(w.mpv_pos.get(), dur); }
                     }
-                    EmbeddedEvent::Pause(paused) => w.player_card.set_playing(!paused),
+                    EmbeddedEvent::Pause(paused) => {
+                        w.player_card.set_playing(!paused);
+                        if shorts { w.shorts_view.set_playing(!paused); }
+                    },
                     EmbeddedEvent::Ended => {
                         if shorts { w.shorts_eof(); }
                         else {
@@ -3688,7 +3809,10 @@ impl MainWindow {
             let player = w.embedded_player.borrow().clone();
             let Some(player) = player else { return };
             match result.and_then(|stream| player.load(&stream)) {
-                Ok(()) => player.set_status("Loading video…"),
+                Ok(()) => {
+                    if shorts { w.shorts_view.set_status("Loading video…"); }
+                    else { player.set_status("Loading video…"); }
+                },
                 Err(_) => w.embedded_fallback("In-window playback failed"),
             }
         });
@@ -3707,7 +3831,7 @@ impl MainWindow {
 
     fn start_external_queue(self: &Rc<Self>) {
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        { self.shorts_waiting_for_page.set(false); self.retire_embedded_player(); }
+        { self.shorts_waiting_for_page.set(false); self.retire_embedded_player(); self.show_browsing_content(); }
         let all = self.player_card.all_items();
         if all.is_empty() { return; }
         let handoff = crate::diagnostics::Span::new("mpv_queue_handoff");
@@ -3835,6 +3959,10 @@ impl MainWindow {
                     *w.queue_continuation.borrow_mut() = next_cont;
                     if has_items {
                         let added = w.player_card.append_items(paged.items);
+                        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+                        if w.content_stack.visible_child_name().as_deref() == Some("shorts") {
+                            w.shorts_view.set_count(w.player_card.current_idx(), w.player_card.queue_len());
+                        }
                         if !added.is_empty() && w.mpv_sync_gen.get() > 0 {
                             if let Some(session) = w.mpv_session.borrow().as_ref() {
                                 if session.is_alive() {
@@ -3869,6 +3997,10 @@ impl MainWindow {
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
         let explicitly_short = summary.is_short;
         self.player_card.add_item(summary);
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        if self.content_stack.visible_child_name().as_deref() == Some("shorts") {
+            self.shorts_view.set_count(self.player_card.current_idx(), self.player_card.queue_len());
+        }
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
         if !explicitly_short && Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode() && self.use_embedded_player() {
             self.embedded_fallback("Mixed queue");
@@ -4270,6 +4402,8 @@ impl MainWindow {
         channel_id: &str,
         channel_name: &str,
     ) -> Option<Rc<ChannelPage>> {
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        self.dismiss_shorts_for_navigation();
         let _activity = crate::diagnostics::Activity::new("open_channel");
         crate::diagnostics::next_frame("open_channel");
         if channel_id.is_empty() {
@@ -4377,6 +4511,8 @@ impl MainWindow {
         show_history_header: bool,
         section_heading: Option<&str>,
     ) {
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        self.dismiss_shorts_for_navigation();
         let _activity = crate::diagnostics::Activity::new("prepare_view_shell");
         crate::diagnostics::next_frame("navigation");
         self.defocus_search_bar();
@@ -6648,6 +6784,9 @@ mod shorts_ui_tests {
         w.present();
         w.play_queue_from(vec![item("one", true), item("two", true)], 0, Quality::P360, true);
         let first_seq = w.playback_seq.get();
+        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("shorts"));
+        assert!(!w.queue_overlay_host.is_visible(), "no floating queue during Shorts");
+        assert_eq!(w.embedded_player.borrow().as_ref().unwrap().root.parent().as_ref(), Some(w.shorts_view.video_slot.upcast_ref()));
         wait_until(Duration::from_secs(20), || w.player_card.current_idx() == 1);
         assert!(w.playback_seq.get() != first_seq, "EOF must start a new item");
         assert!(w.embedded_player.borrow().as_ref().unwrap().root.is_visible());
@@ -6657,12 +6796,21 @@ mod shorts_ui_tests {
         // A stale EOF from the first engine must not skip or restart item two.
         assert_eq!(w.playback_seq.get(), second_seq);
         assert_eq!(w.player_card.current_idx(), 1);
+        assert!(!w.queue_overlay_host.is_visible());
+        w.shorts_view.previous.emit_clicked();
+        assert_eq!(w.player_card.current_idx(), 0, "inline previous button");
+        w.shorts_view.next.emit_clicked();
+        assert_eq!(w.player_card.current_idx(), 1, "inline next button");
+        w.shorts_view.play_pause.emit_clicked();
+        w.shorts_view.play_pause.emit_clicked();
 
         // Adding a non-Short must switch the mixed queue to external MPV,
         // without leaving the old embedded renderer alive.
         w.queue_video(item("long-added", false));
         assert!(w.shorts_external_fallback.get());
         assert!(w.embedded_player.borrow().is_none());
+        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("browse"));
+        assert!(w.queue_overlay_host.is_visible(), "external MPV keeps its player card");
         assert!(w.mpv_session.borrow().is_some());
         assert_eq!(w.player_card.queue_len(), 3);
 
@@ -6675,7 +6823,9 @@ mod shorts_ui_tests {
         w.shorts_eof();
         assert_eq!(w.player_card.current_idx(), 1, "a late page should resume playback");
         assert!(!w.shorts_waiting_for_page.get());
-        w.player_card.close_btn.emit_clicked();
+        w.shorts_view.back.emit_clicked();
+        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("browse"));
+        assert!(w.queue_overlay_host.is_visible());
         assert!(w.player_card.is_empty());
         assert!(w.embedded_player.borrow().is_none(), "close must release the player");
         w.player_card.set_queue(vec![item("long", false)], 0, false);

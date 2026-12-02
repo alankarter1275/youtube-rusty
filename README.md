@@ -78,9 +78,11 @@ On Linux, close Rusty and launch this **separate opt-in** prototype:
 env YOUTUBE_RUSTY_SHORTS_PLAYER=1 YOUTUBE_RUSTY_WAYLAND_DISPLAY=1 cargo run --release --features embedded-player
 ```
 
-Explicit Shorts queues open in a portrait in-window player; ordinary videos
-remain in external MPV. Shorts automatically advance, including after a page
-of results arrives; use the player card for previous, next and pause. If an
+Explicit Shorts queues open as a portrait player in Rusty's main content area;
+ordinary videos remain in external MPV. The floating player card is hidden
+while this view is open. Shorts automatically advance, including after a page
+of results arrives; use the inline previous, seek, pause and next controls.
+“Back to browsing” stops playback and returns to the previous page. If an
 ordinary video is added to a Shorts queue, the queue switches to external MPV
 rather than guessing its type. The prototype falls back to external MPV after
 a reported initialization or playback error; turning off the variables returns

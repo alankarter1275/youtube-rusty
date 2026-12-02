@@ -12,3 +12,6 @@ pub mod embedded_player;
 
 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
 mod shorts_playback;
+
+#[cfg(all(feature = "embedded-player", target_os = "linux"))]
+mod shorts_view;
