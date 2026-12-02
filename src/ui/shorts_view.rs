@@ -39,10 +39,11 @@ pub struct ShortsView {
     pub scrubbing: Rc<Cell<bool>>,
     title: Label,
     channel: Label,
+    metadata: GtkBox,
     status: Label,
     feedback: Image,
     playing: Cell<bool>,
-    video_animation: AnimationSlot,
+    metadata_animation: AnimationSlot,
     feedback_animation: AnimationSlot,
     progress_animation: AnimationSlot,
 }
@@ -170,8 +171,8 @@ impl ShortsView {
 
         frame.set_child(Some(&video_overlay));
         root.append(&frame);
-        Self { root, revealer, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, status, feedback,
-            playing: Cell::new(true), video_animation: Rc::new(RefCell::new(None)),
+        Self { root, revealer, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, metadata, status, feedback,
+            playing: Cell::new(true), metadata_animation: Rc::new(RefCell::new(None)),
             feedback_animation: Rc::new(RefCell::new(None)), progress_animation: Rc::new(RefCell::new(None)) }
     }
 
@@ -184,9 +185,9 @@ impl ShortsView {
         self.playing.set(true);
         stop_animation(&self.feedback_animation);
         self.feedback.set_opacity(0.0);
-        stop_animation(&self.video_animation);
-        // Fade in only when this Short has loaded, never on every frame.
-        self.video_slot.set_opacity(0.72);
+        stop_animation(&self.metadata_animation);
+        // Animate only the metadata overlay, never the GL video surface.
+        self.metadata.set_opacity(0.72);
         self.set_playing(true);
     }
     pub fn set_status(&self, text: &str) {
@@ -195,7 +196,7 @@ impl ShortsView {
         self.status.set_visible(show);
     }
     pub fn video_loaded(&self) {
-        fade_to(&self.video_slot, 1.0, 220, &self.video_animation);
+        fade_to(&self.metadata, 1.0, 220, &self.metadata_animation);
     }
     pub fn set_playing(&self, playing: bool) {
         let changed = self.playing.replace(playing) != playing;
