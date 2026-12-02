@@ -189,7 +189,7 @@ fn embedded(stream: &ResolvedPlayback, seconds: u64, null_audio: bool) -> Result
             }
         }
         if loaded.is_some() || report.status != "load_timeout" || !window.is_visible() { break; }
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
     if let Some(loaded) = loaded {
         report.load_ms = Some(start.elapsed().as_millis().min(u64::MAX as u128) as u64);
@@ -216,7 +216,7 @@ fn embedded(stream: &ResolvedPlayback, seconds: u64, null_audio: bool) -> Result
                 report.host.add(sample(std::process::id()));
                 next_sample = Instant::now() + Duration::from_secs(1);
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(5));
         }
         report.host.add(sample(std::process::id()));
         report.measured_ms = loaded.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -404,7 +404,7 @@ pub fn run() -> Result<(), &'static str> {
             Err(status) => println!("mode={name} status={status}"),
         }
     }
-    println!("notes=load_ms_includes_player_setup_and_file_loaded_not_first_visible_frame cpu_pct_is_one_logical_core pss_excludes_gpu_memory test_host_is_minimal_not_full_rusty_ui network_and_order_can_affect_results");
+    println!("notes=load_ms_includes_player_setup_and_file_loaded_not_first_visible_frame cpu_pct_is_one_logical_core pss_excludes_gpu_memory test_host_is_minimal_not_full_rusty_ui mainloop_polling_and_sampling_add_overhead network_and_order_can_affect_results");
     println!("=== RUSTY PLAYER TEST END ===");
     Ok(())
 }

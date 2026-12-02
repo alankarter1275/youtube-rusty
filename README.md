@@ -85,7 +85,8 @@ source for up to 20 seconds in each player; keep both test windows visible and
 don't interact with them. YouTube is resolved **once**, using a 360p target,
 and both players reuse the selected streams. Resolution time is printed
 separately. For a better comparison, repeat with the reverse order; filesystem
-and network caches, expired URLs, other apps and thermal effects can affect it.
+and network caches, expired URLs, other apps and thermal effects can affect it. The test's sampling and GTK
+main-loop polling also introduce some overhead.
 
 Only copy the block between `RUSTY PLAYER TEST BEGIN` and `END`: the terminal
 normally echoes your input, which can include a private path or URL. The
