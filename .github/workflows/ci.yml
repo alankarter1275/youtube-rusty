@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: never
@@ -19,7 +20,7 @@ jobs:
         run: |
           set -o pipefail
           sudo timeout 180 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update 2>&1 | tee apt-update.log
-          sudo timeout 900 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev libmpv-dev libegl-dev libgl-dev xvfb xauth mpv ffmpeg 2>&1 | tee apt-install.log
+          sudo timeout 900 apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev libmpv-dev libegl-dev libgl-dev xvfb xauth mpv ffmpeg weston 2>&1 | tee apt-install.log
 
       - name: Report package setup failure
         if: failure()
@@ -78,6 +79,7 @@ jobs:
               ("Embedded player GL playback", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--locked", "--features", "embedded-player", "embedded_player_renders_and_tears_down_local_video", "--", "--ignored", "--nocapture"]),
               ("Build playback comparison", ["cargo", "build", "-q", "--locked", "--features", "embedded-player"]),
               ("Playback comparison local integration", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "python3", "tests/playback_comparison.py"]),
+              ("Wayland headless native-display smoke test", ["bash", "tests/wayland_smoke.sh"]),
               ("Wayland opt-in X11 fallback", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "YOUTUBE_RUSTY_WAYLAND_DISPLAY=1", "YR_TEST_EXPECT_DISPLAY=not_wayland", "python3", "tests/playback_comparison.py"]),
           ]
 
