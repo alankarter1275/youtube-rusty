@@ -16,11 +16,8 @@ with tempfile.TemporaryDirectory(prefix="rusty-private-ci-") as tmp:
     env["YOUTUBE_RUSTY_WAYLAND_DISPLAY"] = os.environ.get("YOUTUBE_RUSTY_WAYLAND_DISPLAY", "0")
     expected_display = os.environ.get("YR_TEST_EXPECT_DISPLAY", "disabled")
     for order in ("1", "2"):
-        command = ["target/debug/youtube-rusty", "--player-test"]
-        if os.environ.get("YR_TEST_GDB") == "1":
-            command = ["gdb", "--batch", "-ex", "run", "-ex", "thread apply all bt", "--args"] + command
         proc = subprocess.run(
-            command,
+            ["target/debug/youtube-rusty", "--player-test"],
             input=f"1\n{video}\n{order}\n", text=True, capture_output=True,
             env=env, timeout=90,
         )

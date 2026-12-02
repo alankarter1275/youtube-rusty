@@ -19,6 +19,7 @@ extern "C" {
 extern "C" {
     fn glXGetProcAddressARB(name: *const u8) -> *mut c_void;
     fn glGetIntegerv(name: u32, value: *mut i32);
+    fn glGetString(name: u32) -> *const u8;
 }
 
 // Resolve the Wayland-only GTK symbol dynamically so GTK builds without the
@@ -36,6 +37,26 @@ fn wayland_display(display: &gtk4::gdk::Display) -> Result<std::ptr::NonNull<c_v
         let get_display: unsafe extern "C" fn(*mut gtk4::gdk::ffi::GdkDisplay) -> *mut c_void = std::mem::transmute(symbol);
         std::ptr::NonNull::new(get_display(display.as_ptr())).ok_or("display_unavailable")
     }
+}
+
+// Avoid the known libva-wayland crash with common software GL renderers.
+// This is a precaution, not a guarantee that hardware drivers are safe.
+fn software_gl_renderer(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["llvmpipe", "softpipe", "swrast", "software rasterizer", "swiftshader"].iter().any(|part| name.contains(part))
+}
+
+fn native_display_for_test(display: &gtk4::gdk::Display) -> Result<std::ptr::NonNull<c_void>, &'static str> {
+    let native = wayland_display(display)?;
+    // SAFETY: GLArea's context is current and GL_RENDERER is a NUL-terminated
+    // GL-owned string, valid for the duration of this call.
+    let renderer = unsafe {
+        let value = glGetString(0x1F01); // GL_RENDERER
+        if value.is_null() { return Err("renderer_unknown"); }
+        std::ffi::CStr::from_ptr(value.cast()).to_string_lossy().into_owned()
+    };
+    if software_gl_renderer(&renderer) { return Err("software_gl_fallback"); }
+    Ok(native)
 }
 
 fn gl_proc_address(name: &str) -> *mut c_void {
@@ -69,10 +90,10 @@ pub struct EmbeddedPlayer {
 
 impl EmbeddedPlayer {
     pub fn new(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>) -> Result<Rc<Self>, String> {
-        Self::new_with_audio(hwdec, events, cfg!(test))
+        Self::new_with_audio(hwdec, events, cfg!(test), false)
     }
 
-    pub(crate) fn new_with_audio(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>, null_audio: bool) -> Result<Rc<Self>, String> {
+    pub(crate) fn new_with_audio(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>, null_audio: bool, allow_native_experiment: bool) -> Result<Rc<Self>, String> {
         let builder = Engine::video()
             .property("config", "no")
             .property("ytdl", "no")
@@ -149,9 +170,9 @@ impl EmbeddedPlayer {
                     let _ = events.try_send(EmbeddedEvent::Error(format!("OpenGL unavailable: {err}")));
                     return;
                 }
-                let requested = std::env::var_os("YOUTUBE_RUSTY_WAYLAND_DISPLAY").as_deref() == Some(std::ffi::OsStr::new("1"));
+                let requested = allow_native_experiment && std::env::var_os("YOUTUBE_RUSTY_WAYLAND_DISPLAY").as_deref() == Some(std::ffi::OsStr::new("1"));
                 let native = if requested {
-                    match wayland_display(&display) {
+                    match native_display_for_test(&display) {
                         Ok(display) => Some(display),
                         Err(reason) => { native_display_status.set(reason); None }
                     }
@@ -272,6 +293,13 @@ impl EmbeddedPlayer {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn common_software_renderers_are_detected() {
+        assert!(software_gl_renderer("llvmpipe (LLVM 15.0, 256 bits)"));
+        assert!(software_gl_renderer("Mesa Software Rasterizer"));
+        assert!(!software_gl_renderer("Mesa Intel(R) UHD Graphics 605"));
+    }
 
     #[test]
     #[ignore = "requires Xvfb, GL, ffmpeg and libmpv"]

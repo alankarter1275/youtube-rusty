@@ -86,16 +86,19 @@ this test only, use this instead (Fish syntax):
 env YOUTUBE_RUSTY_WAYLAND_DISPLAY=1 cargo run --release --features embedded-player -- --player-test
 ```
 
-This is unproven and may be unstable with some drivers or virtual machines;
-a driver crash cannot be caught by Rusty. Close other work first. If it causes
+This is unproven and may crash with some drivers or compositors: a headless
+software-rendering CI session crashed inside libva-wayland during testing.
+The separate test process now avoids this path on common software GL renderers,
+but this safeguard cannot guarantee safety on hardware. Close other work first. If it causes
 trouble, omit the variable and restart. It doesn't change saved data or the
 normal external player. The summary reports `wayland_display=attached` if the
 parameter was accepted, `disabled` if not requested, or a fallback reason
-such as `not_wayland` or `attach_failed_fallback`. Acceptance does **not** prove
-hardware decoding, zero-copy, or improved performance. On non-Wayland GTK
-backends or an ordinary initialization error, the test falls back to the old
-render path; it cannot recover from a native driver crash. The same variable
-can be combined with `YOUTUBE_RUSTY_EMBEDDED_PLAYER=1` to try it in the prototype.
+such as `not_wayland`, `software_gl_fallback`, or `attach_failed_fallback`.
+Acceptance does **not** prove hardware decoding, zero-copy, or improved
+performance. On non-Wayland GTK backends, recognized software renderers, or
+an ordinary initialization error, the test falls back to the old render path;
+it cannot recover from a native driver crash. The variable has no effect in
+Rusty's main window: the experiment is restricted to this separate test.
 
 Choose either a local video file (preferably longer than 20 seconds) or a
 YouTube video, then choose which player runs first. The test plays the same
