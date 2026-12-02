@@ -500,6 +500,7 @@ impl PlayerCard {
         self.queue.borrow().clone()
     }
 
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     pub fn is_shorts_mode(&self) -> bool { self.is_shorts_mode.get() }
 
     pub fn queue_len(&self) -> usize {

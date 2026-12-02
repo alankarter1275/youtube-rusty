@@ -174,7 +174,7 @@ impl EmbeddedPlayer {
                     let _ = events.try_send(EmbeddedEvent::Error(format!("OpenGL unavailable: {err}")));
                     return;
                 }
-                let requested = allow_native_experiment && std::env::var_os("YOUTUBE_RUSTY_WAYLAND_DISPLAY").as_deref() == Some(std::ffi::OsStr::new("1"));
+                let requested = allow_native_experiment && hwdec && std::env::var_os("YOUTUBE_RUSTY_WAYLAND_DISPLAY").as_deref() == Some(std::ffi::OsStr::new("1"));
                 let native = if requested {
                     match native_display_for_experiment(&display) {
                         Ok(display) => Some(display),

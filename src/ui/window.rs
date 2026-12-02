@@ -2183,8 +2183,9 @@ impl MainWindow {
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
             if let Some(w) = weak.upgrade() {
+                w.reset_mpv_queue_tracking();
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-                if let Some(player) = w.embedded_player.borrow().as_ref() { player.stop(); }
+                w.retire_embedded_player();
                 if let Some(sess) = w.mpv_session.borrow_mut().take() {
                     sess.shutdown();
                 }
@@ -2715,8 +2716,15 @@ impl MainWindow {
                     let target = w.player_card.current_idx();
                     w.jump_or_reload_queue_index(target);
                 } else {
-                    w.toast_overlay
-                        .add_toast(adw::Toast::new("End of queue"));
+                    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+                    if Self::shorts_experiment_enabled() && w.player_card.is_shorts_mode()
+                        && w.use_embedded_player()
+                        && (w.queue_cont_fetching.get() || w.queue_continuation.borrow().is_some())
+                    {
+                        w.shorts_eof();
+                        return;
+                    }
+                    w.toast_overlay.add_toast(adw::Toast::new("End of queue"));
                 }
             }
         });
@@ -2764,7 +2772,7 @@ impl MainWindow {
                 w.reset_mpv_queue_tracking();
                 w.player_card.set_loading(false);
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-                if let Some(player) = w.embedded_player.borrow().as_ref() { player.stop(); }
+                w.retire_embedded_player();
                 if let Some(session) = w.mpv_session.borrow().as_ref() {
                     session.stop();
                 }
@@ -2784,7 +2792,7 @@ impl MainWindow {
                 w.reset_mpv_queue_tracking();
                 w.player_card.set_loading(false);
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-                if let Some(player) = w.embedded_player.borrow().as_ref() { player.stop(); }
+                w.retire_embedded_player();
                 if let Some(session) = w.mpv_session.borrow().as_ref() {
                     session.stop();
                 }
@@ -2798,7 +2806,7 @@ impl MainWindow {
                 w.reset_mpv_queue_tracking();
                 w.player_card.set_loading(false);
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-                if let Some(player) = w.embedded_player.borrow().as_ref() { player.stop(); }
+                w.retire_embedded_player();
                 if let Some(session) = w.mpv_session.borrow().as_ref() {
                     session.stop();
                 }
@@ -3727,7 +3735,9 @@ impl MainWindow {
         }
         self.player_card.set_playing(true);
         self.player_card.set_loading(true);
-        session.load_queue(&Self::to_mpv_queue_items(&all), cur_idx, quality == Quality::AudioOnly, sync_gen, handoff_id);
+        if !(cfg!(test) && std::env::var_os("YR_SHORTS_LOCAL_UI_TEST").is_some()) {
+            session.load_queue(&Self::to_mpv_queue_items(&all), cur_idx, quality == Quality::AudioOnly, sync_gen, handoff_id);
+        }
         handoff.finish("queue_attempted");
         self.prefetch_next_track_pool();
         self.pump_queue_continuation();
@@ -3856,9 +3866,11 @@ impl MainWindow {
             video_id: summary.id.clone(),
             title: summary.title.clone(),
         };
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        let explicitly_short = summary.is_short;
         self.player_card.add_item(summary);
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        if Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode() && self.use_embedded_player() {
+        if !explicitly_short && Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode() && self.use_embedded_player() {
             self.embedded_fallback("Mixed queue");
             return;
         }
@@ -6646,6 +6658,14 @@ mod shorts_ui_tests {
         assert_eq!(w.playback_seq.get(), second_seq);
         assert_eq!(w.player_card.current_idx(), 1);
 
+        // Adding a non-Short must switch the mixed queue to external MPV,
+        // without leaving the old embedded renderer alive.
+        w.queue_video(item("long-added", false));
+        assert!(w.shorts_external_fallback.get());
+        assert!(w.embedded_player.borrow().is_none());
+        assert!(w.mpv_session.borrow().is_some());
+        assert_eq!(w.player_card.queue_len(), 3);
+
         // Simulate a continuation fetch still running when the only item ends.
         w.play_queue_from(vec![item("page-one", true)], 0, Quality::P360, true);
         w.queue_cont_fetching.set(true);
@@ -6657,7 +6677,7 @@ mod shorts_ui_tests {
         assert!(!w.shorts_waiting_for_page.get());
         w.player_card.close_btn.emit_clicked();
         assert!(w.player_card.is_empty());
-        assert!(!w.embedded_player.borrow().as_ref().unwrap().root.is_visible());
+        assert!(w.embedded_player.borrow().is_none(), "close must release the player");
         w.player_card.set_queue(vec![item("long", false)], 0, false);
         assert!(!w.use_embedded_player(), "normal videos must stay external");
         w.window.close();

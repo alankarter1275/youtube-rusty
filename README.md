@@ -84,7 +84,8 @@ of results arrives; use the player card for previous, next and pause. If an
 ordinary video is added to a Shorts queue, the queue switches to external MPV
 rather than guessing its type. The prototype falls back to external MPV after
 a reported initialization or playback error; turning off the variables returns
-to the default external player. It does not change settings or saved data.
+to the default external player. It does not delete user data; normal history
+settings still apply.
 
 **Risk:** the native Wayland option is experimental. It improved one Intel
 machine, but crashed in libva-wayland on a headless software-rendering CI
