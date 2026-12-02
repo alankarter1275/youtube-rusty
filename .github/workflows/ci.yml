@@ -87,3 +87,16 @@ jobs:
             Cargo.lock
             apt-update.log
             apt-install.log
+
+      # Temporary: expose the resolved lockfile through check annotations for
+      # environments that cannot download Actions artifacts.
+      - name: Export lockfile chunks
+        if: success()
+        run: |
+          python3 - <<'PY'
+          import base64, zlib
+          from pathlib import Path
+          data = base64.b64encode(zlib.compress(Path("Cargo.lock").read_bytes(), 9)).decode()
+          for i in range(0, len(data), 6000):
+              print(f"::notice title=rusty-lock-{i // 6000:03}::{data[i:i+6000]}")
+          PY

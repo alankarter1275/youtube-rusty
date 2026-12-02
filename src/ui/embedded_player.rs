@@ -40,13 +40,16 @@ pub struct EmbeddedPlayer {
 
 impl EmbeddedPlayer {
     pub fn new(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>) -> Result<Rc<Self>, String> {
-        let engine = Arc::new(Engine::video()
+        let builder = Engine::video()
             .property("config", "no")
             .property("ytdl", "no")
             .property("idle", "yes")
             .property("keep-open", "no")
-            .property("hwdec", if hwdec { "auto-safe" } else { "no" })
-            .build().map_err(|e| format!("Could not initialize embedded player: {e}"))?);
+            .property("hwdec", if hwdec { "auto-safe" } else { "no" });
+        // CI has no sound device. Normal builds use the user's audio output.
+        #[cfg(test)]
+        let builder = builder.property("ao", "null");
+        let engine = Arc::new(builder.build().map_err(|e| format!("Could not initialize embedded player: {e}"))?);
         for (name, format) in [("time-pos", PropertyFormat::Double), ("duration", PropertyFormat::Double), ("pause", PropertyFormat::Flag)] {
             engine.observe(name, format).map_err(|e| format!("Could not observe player state: {e}"))?;
         }
@@ -214,6 +217,11 @@ mod tests {
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=160x90:r=10:d=3", "-c:v", "mpeg4"])
             .arg(&path).status().expect("ffmpeg must be installed");
         assert!(status.success());
+        let audio_path = path.with_extension("wav");
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=8000:duration=3"])
+            .arg(&audio_path).status().expect("ffmpeg must be installed");
+        assert!(status.success());
         let (tx, rx) = async_channel::unbounded();
         let player = EmbeddedPlayer::new(false, tx).unwrap();
         let window = gtk4::Window::new();
@@ -221,7 +229,7 @@ mod tests {
         window.set_child(Some(&player.root));
         player.root.set_visible(true);
         window.present();
-        let stream = ResolvedPlayback { primary_url: path.to_string_lossy().into_owned(), audio_url: None,
+        let stream = ResolvedPlayback { primary_url: path.to_string_lossy().into_owned(), audio_url: Some(audio_path.to_string_lossy().into_owned()),
             user_agent: "test".into(), referer: String::new(), is_audio_only: false,
             duration_secs: Some(3), title: "local test".into(), ytdl_json: None };
         player.load(&stream).unwrap();
@@ -242,6 +250,7 @@ mod tests {
         assert!(loaded, "local video must load");
         assert!(player.rendered_frames.get() > 0, "GLArea must render frames");
         assert!(player.engine.get_property::<i64>("width").unwrap_or(0) > 0, "video must decode");
+        assert!(player.engine.get_property::<i64>("track-list/count").unwrap_or(0) >= 2, "separate audio and video must both load");
         player.toggle_pause();
         player.stop();
         window.close();
@@ -249,5 +258,6 @@ mod tests {
         assert!(player.engine.attached_render().is_none(), "render context must detach before engine teardown");
         drop(player);
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(audio_path);
     }
 }
