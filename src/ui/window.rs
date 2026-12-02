@@ -6819,6 +6819,7 @@ mod shorts_ui_tests {
         }
     }
 
+    #[track_caller]
     fn wait_until(timeout: Duration, condition: impl Fn() -> bool) {
         let ctx = glib::MainContext::default();
         let deadline = Instant::now() + timeout;
