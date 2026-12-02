@@ -40,15 +40,18 @@ pub struct EmbeddedPlayer {
 
 impl EmbeddedPlayer {
     pub fn new(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>) -> Result<Rc<Self>, String> {
+        Self::new_with_audio(hwdec, events, cfg!(test))
+    }
+
+    pub(crate) fn new_with_audio(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>, null_audio: bool) -> Result<Rc<Self>, String> {
         let builder = Engine::video()
             .property("config", "no")
             .property("ytdl", "no")
             .property("idle", "yes")
             .property("keep-open", "no")
             .property("hwdec", if hwdec { "auto-safe" } else { "no" });
-        // CI has no sound device. Normal builds use the user's audio output.
-        #[cfg(test)]
-        let builder = builder.property("ao", "null");
+        // Automated tests have no sound device; normal playback uses the user's output.
+        let builder = if null_audio { builder.property("ao", "null") } else { builder };
         let engine = Arc::new(builder.build().map_err(|e| format!("Could not initialize embedded player: {e}"))?);
         for (name, format) in [("time-pos", PropertyFormat::Double), ("duration", PropertyFormat::Double), ("pause", PropertyFormat::Flag)] {
             engine.observe(name, format).map_err(|e| format!("Could not observe player state: {e}"))?;
@@ -187,6 +190,16 @@ impl EmbeddedPlayer {
         Ok(Rc::new(Self { root, close, status, engine,
             #[cfg(test)] rendered_frames,
         }))
+    }
+
+    pub(crate) fn test_property_string(&self, name: &str) -> Option<String> {
+        self.engine.get_property::<String>(name).ok()
+    }
+    pub(crate) fn test_property_i64(&self, name: &str) -> Option<i64> {
+        self.engine.get_property::<i64>(name).ok()
+    }
+    pub(crate) fn test_volume(&self, volume: f64) {
+        let _ = self.engine.set_volume(volume);
     }
 
     pub fn set_status(&self, text: &str) { self.status.set_text(text); }

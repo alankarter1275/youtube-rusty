@@ -69,3 +69,40 @@ particular this prototype does not yet pass the native Wayland display to libmpv
 so Intel systems may use a copy-back or software path. If initialization fails,
 restart without the opt-in variable to return to the regular player. This does
 not change or delete settings, playlists, history or saved videos.
+
+### One-shot playback comparison
+
+With the optional in-window player dependencies installed, close any running
+Rusty or MPV playback and start the **separate test**, not the regular app:
+
+```fish
+cargo run --release --features embedded-player -- --player-test
+```
+
+Choose either a local video file (preferably longer than 20 seconds) or a
+YouTube video, then choose which player runs first. The test plays the same
+source for up to 20 seconds in each player; keep both test windows visible and
+don't interact with them. YouTube is resolved **once**, using a 360p target,
+and both players reuse the selected streams. Resolution time is printed
+separately. For a better comparison, repeat with the reverse order; filesystem
+and network caches, expired URLs, other apps and thermal effects can affect it.
+
+Only copy the block between `RUSTY PLAYER TEST BEGIN` and `END`: the terminal
+normally echoes your input, which can include a private path or URL. The
+summary itself uses fixed labels and does not print paths, video IDs or titles.
+Other terminal messages from Cargo, GTK, drivers or the operating system are
+outside this guarantee; review everything before sharing. No settings or saved
+videos are modified. The temporary test directory is removed on normal exit;
+forced termination can leave it behind under the system temporary directory.
+
+The test deliberately disables user MPV configuration and scripts for both
+players, uses `hwdec=auto-safe` and 25% volume, and runs a **minimal test host**,
+not Rusty's full browsing UI. It therefore doesn't measure normal user scripts,
+full-app memory or browsing responsiveness. `load_ms` includes player setup
+until MPV reports file loaded; it is **not** a first-visible-frame measurement.
+CPU percentage is relative to one logical core. PSS apportions shared memory
+but excludes GPU allocations and other processes, and may be unavailable due
+to permissions. MPV reports the active hardware decoder, but that alone does not
+prove zero-copy rendering. Drop counters are differences over the sample period,
+not a complete picture of smoothness. Missing readings are `unavailable`;
+`ended_early` and other non-`ok` statuses make comparisons unreliable.

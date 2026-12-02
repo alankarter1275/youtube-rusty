@@ -1,6 +1,8 @@
 mod backend;
 mod diagnostics;
 mod player;
+#[cfg(all(feature = "embedded-player", target_os = "linux"))]
+mod playback_test;
 mod ui;
 
 use adw::prelude::*;
@@ -68,9 +70,17 @@ fn configure_glib_log_filter() {
 }
 
 fn main() {
-    diagnostics::start();
     configure_low_memory_allocator();
     configure_glib_log_filter();
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    if std::env::args().nth(1).as_deref() == Some("--player-test") {
+        if let Err(message) = playback_test::run() {
+            eprintln!("Player test could not finish: {message}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    diagnostics::start();
 
     let app = adw::Application::builder().application_id(APP_ID).build();
 

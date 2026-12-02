@@ -292,7 +292,7 @@ fn youtube_watch_url(video_id: &str) -> String {
     format!("https://www.youtube.com/watch?v={video_id}")
 }
 
-fn extract_youtube_id(url: &str) -> Option<String> {
+pub(crate) fn extract_youtube_id(url: &str) -> Option<String> {
     let trimmed = url.trim();
     if let Some((_, query)) = trimmed.split_once("watch?") {
         for pair in query.split(['&', '#']) {
