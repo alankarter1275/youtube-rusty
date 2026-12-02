@@ -153,7 +153,7 @@ impl Report {
     }
 }
 fn nonnegative(v: Option<i64>) -> Option<u64> { v.and_then(|v| u64::try_from(v).ok()) }
-fn delta(start: Option<i64>, end: Option<i64>) -> Option<u64> { nonnegative(end?.checked_sub(start?)?) }
+fn delta(start: Option<i64>, end: Option<i64>) -> Option<u64> { nonnegative(end?.checked_sub(start?)) }
 fn context_drain() {
     let context = glib::MainContext::default();
     // Bound work so continuous video updates cannot starve the timing loop.
@@ -210,7 +210,8 @@ fn embedded(stream: &ResolvedPlayback, seconds: u64, null_audio: bool) -> Result
                     _ => {}
                 }
             }
-            if report.status != "ok" || !window.is_visible() { break; }
+            if !window.is_visible() { report.status = "window_closed"; }
+            if report.status != "ok" { break; }
             if Instant::now() >= next_sample {
                 report.host.add(sample(std::process::id()));
                 next_sample = Instant::now() + Duration::from_secs(1);
