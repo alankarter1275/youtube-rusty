@@ -26,5 +26,5 @@ then
     exit 1
 fi
 export WAYLAND_DISPLAY=rusty-test GDK_BACKEND=wayland GTK_A11Y=none GSK_RENDERER=gl LIBGL_ALWAYS_SOFTWARE=1
-export YOUTUBE_RUSTY_WAYLAND_DISPLAY=1 YR_TEST_EXPECT_DISPLAY=attached
+export YOUTUBE_RUSTY_WAYLAND_DISPLAY=1 YR_TEST_EXPECT_DISPLAY=attached YR_TEST_GDB=1
 python3 tests/playback_comparison.py

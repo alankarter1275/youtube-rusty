@@ -16,13 +16,16 @@ with tempfile.TemporaryDirectory(prefix="rusty-private-ci-") as tmp:
     env["YOUTUBE_RUSTY_WAYLAND_DISPLAY"] = os.environ.get("YOUTUBE_RUSTY_WAYLAND_DISPLAY", "0")
     expected_display = os.environ.get("YR_TEST_EXPECT_DISPLAY", "disabled")
     for order in ("1", "2"):
+        command = ["target/debug/youtube-rusty", "--player-test"]
+        if os.environ.get("YR_TEST_GDB") == "1":
+            command = ["gdb", "--batch", "-ex", "run", "-ex", "thread apply all bt", "--args"] + command
         proc = subprocess.run(
-            ["target/debug/youtube-rusty", "--player-test"],
+            command,
             input=f"1\n{video}\n{order}\n", text=True, capture_output=True,
             env=env, timeout=90,
         )
         assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
-        assert "=== RUSTY PLAYER TEST BEGIN ===" in proc.stdout
+        assert "=== RUSTY PLAYER TEST BEGIN ===" in proc.stdout, (proc.stdout, proc.stderr)
         assert "=== RUSTY PLAYER TEST END ===" in proc.stdout
         summary = proc.stdout.split("=== RUSTY PLAYER TEST BEGIN ===", 1)[1].split("=== RUSTY PLAYER TEST END ===", 1)[0]
         assert str(video) not in summary and "private" not in summary
