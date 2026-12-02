@@ -48,8 +48,9 @@ Optional terminal measurements for troubleshooting are described in [docs/diagno
 
 ## Experimental in-window player (Linux)
 
-The existing external MPV player remains the default. An opt-in prototype can
-show video in Rusty's main window using libmpv and GTK's GLArea:
+The existing external MPV player remains the default. Quit any running Rusty
+instance first. An opt-in prototype can show video in Rusty's main window using
+libmpv and GTK's GLArea:
 
 ```fish
 # Arch: mpv, gtk4, libadwaita, Rust and Mesa/EGL development files must be installed.

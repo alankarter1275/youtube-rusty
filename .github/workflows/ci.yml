@@ -68,13 +68,13 @@ jobs:
                   print(f"::{level} title={t}::{part}", flush=True)
 
           steps = [
-              ("cargo check", ["cargo", "check", "-q", "--all-targets"]),
-              ("cargo test", ["cargo", "test", "-q"]),
-              ("MPV diagnostic bridge", ["cargo", "test", "-q", "mpv_bridge_local_playback", "--", "--ignored", "--nocapture"]),
-              ("GTK card lifetime probe", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=cairo", "cargo", "test", "-q", "inspect_real_card_lifetimes", "--", "--ignored", "--nocapture"]),
-              ("cargo build", ["cargo", "build", "-q"]),
-              ("Embedded player tests", ["cargo", "test", "-q", "--features", "embedded-player"]),
-              ("Embedded player GL playback", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--features", "embedded-player", "embedded_player_renders_and_tears_down_local_video", "--", "--ignored", "--nocapture"]),
+              ("cargo check", ["cargo", "check", "-q", "--locked", "--all-targets"]),
+              ("cargo test", ["cargo", "test", "-q", "--locked"]),
+              ("MPV diagnostic bridge", ["cargo", "test", "-q", "--locked", "mpv_bridge_local_playback", "--", "--ignored", "--nocapture"]),
+              ("GTK card lifetime probe", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=cairo", "cargo", "test", "-q", "--locked", "inspect_real_card_lifetimes", "--", "--ignored", "--nocapture"]),
+              ("cargo build", ["cargo", "build", "-q", "--locked"]),
+              ("Embedded player tests", ["cargo", "test", "-q", "--locked", "--features", "embedded-player"]),
+              ("Embedded player GL playback", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--locked", "--features", "embedded-player", "embedded_player_renders_and_tears_down_local_video", "--", "--ignored", "--nocapture"]),
           ]
 
           for label, cmd in steps:
@@ -91,25 +91,3 @@ jobs:
           print("::notice title=CI Passed::cargo check, cargo test, and cargo build all succeeded cleanly.", flush=True)
           PY
 
-      - name: Upload resolved lockfile
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ci-artifacts
-          path: |
-            Cargo.lock
-            apt-update.log
-            apt-install.log
-
-      # Temporary: expose the resolved lockfile through check annotations for
-      # environments that cannot download Actions artifacts.
-      - name: Export lockfile chunks
-        if: success()
-        run: |
-          python3 - <<'PY'
-          import base64, zlib
-          from pathlib import Path
-          data = base64.b64encode(zlib.compress(Path("Cargo.lock").read_bytes(), 9)).decode()
-          for i in range(0, len(data), 3000):
-              print(f"::notice title=rusty-lock-{i // 3000:03}::{data[i:i+3000]}")
-          PY
