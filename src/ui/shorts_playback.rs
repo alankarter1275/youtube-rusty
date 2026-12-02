@@ -28,3 +28,42 @@ mod tests {
         assert_eq!(after_eof(false, false), NextAction::Finish);
     }
 }
+
+/// Coalesce continuous touchpad motion into one change until the user pauses.
+#[derive(Default)]
+pub struct ScrollGate {
+    last_ms: Option<u64>,
+    accumulated: f64,
+    locked: bool,
+}
+impl ScrollGate {
+    pub fn push(&mut self, delta: f64, now_ms: u64) -> Option<i8> {
+        if !delta.is_finite() || delta == 0.0 { return None; }
+        if self.last_ms.map_or(true, |last| now_ms.saturating_sub(last) > 250) {
+            self.accumulated = 0.0;
+            self.locked = false;
+        }
+        self.last_ms = Some(now_ms);
+        if self.locked { return None; }
+        if self.accumulated.signum() != delta.signum() { self.accumulated = 0.0; }
+        self.accumulated += delta;
+        if self.accumulated.abs() < 0.6 { return None; }
+        self.locked = true;
+        Some(if self.accumulated > 0.0 { 1 } else { -1 })
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::ScrollGate;
+    #[test]
+    fn scroll_coalesces_momentum_and_resets_after_pause() {
+        let mut gate = ScrollGate::default();
+        assert_eq!(gate.push(0.3, 0), None);
+        assert_eq!(gate.push(0.35, 30), Some(1));
+        assert_eq!(gate.push(3.0, 100), None);
+        assert_eq!(gate.push(1.0, 300), None);
+        assert_eq!(gate.push(-1.0, 600), Some(-1));
+        assert_eq!(gate.push(f64::NAN, 1000), None);
+    }
+}

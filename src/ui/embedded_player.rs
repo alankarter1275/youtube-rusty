@@ -104,6 +104,8 @@ impl EmbeddedPlayer {
             .property("idle", "yes")
             .property("keep-open", "no")
             .property("hwdec", if hwdec { "auto-safe" } else { "no" });
+        // Shorts loop in mpv itself: no network re-resolve or render teardown.
+        let builder = if portrait { builder.property("loop-file", "inf") } else { builder };
         // Automated tests have no sound device; normal playback uses the user's output.
         let builder = if null_audio { builder.property("ao", "null") } else { builder };
         let engine = Arc::new(builder.build().map_err(|e| format!("Could not initialize embedded player: {e}"))?);
@@ -166,11 +168,7 @@ impl EmbeddedPlayer {
         if portrait {
             area.add_css_class("yr-shorts-screen");
             area.set_overflow(gtk4::Overflow::Hidden);
-            let frame = gtk4::AspectFrame::new(0.5, 0.5, 9.0 / 16.0, false);
-            frame.set_hexpand(true);
-            frame.set_vexpand(true);
-            frame.set_child(Some(&area));
-            root.append(&frame);
+            root.append(&area);
         } else {
             area.set_size_request(480, 270);
             root.append(&area);
@@ -302,7 +300,8 @@ impl EmbeddedPlayer {
     pub fn set_status(&self, text: &str) { self.status.set_text(text); }
     pub fn stop(&self) { let _ = self.engine.stop(); self.root.set_visible(false); }
     pub fn toggle_pause(&self) { let _ = self.engine.set_paused(!self.engine.is_paused()); }
-    pub fn seek_relative(&self, seconds: f64) { let _ = self.engine.seek_relative(seconds); }
+    pub fn is_paused(&self) -> bool { self.engine.is_paused() }
+    pub fn seek_absolute(&self, seconds: f64) { let _ = self.engine.seek_absolute(seconds); }
     pub fn set_hwdec(&self, enabled: bool) { let _ = self.engine.set_property("hwdec", if enabled { "auto-safe" } else { "no" }); }
     pub fn load(&self, stream: &ResolvedPlayback) -> Result<(), String> {
         // Reapply per-item headers and video selection; never retain the last item's values.
@@ -403,13 +402,17 @@ mod tests {
             player.root.set_visible(true);
             player.load(&stream).unwrap();
             let deadline = Instant::now() + Duration::from_secs(20);
-            let (mut loaded, mut ended) = (false, false);
-            while Instant::now() < deadline && !(loaded && player.rendered_frames.get() > 0 && (item == 0 || ended)) {
+            let (mut loaded, mut ended, mut reached_end, mut looped) = (false, false, false, false);
+            while Instant::now() < deadline && !(loaded && player.rendered_frames.get() > 0 && (item == 0 || looped)) {
                 while context.pending() { context.iteration(false); }
                 while let Ok(event) = rx.try_recv() {
                     match event {
                         EmbeddedEvent::Loaded => loaded = true,
                         EmbeddedEvent::Ended => ended = true,
+                        EmbeddedEvent::Position(pos) if item == 1 => {
+                            if pos > 3.0 { reached_end = true; }
+                            if reached_end && pos < 1.0 { looped = true; }
+                        }
                         EmbeddedEvent::Error(error) => panic!("short playback: {error}"),
                         _ => {}
                     }
@@ -417,8 +420,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(loaded && player.rendered_frames.get() > 0);
-            if item == 0 { assert!(!ended, "manual replacement before EOF"); }
-            else { assert!(ended, "natural EOF must be delivered"); }
+            assert!(!ended, "Shorts should loop without delivering EOF");
+            if item == 1 { assert!(looped, "the second Short must loop"); }
             player.stop();
             overlay.remove_overlay(&player.root);
             while context.pending() { context.iteration(false); }

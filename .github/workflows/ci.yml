@@ -78,7 +78,7 @@ jobs:
               ("Embedded player tests", ["cargo", "test", "-q", "--locked", "--features", "embedded-player"]),
               ("Embedded player GL playback", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--locked", "--features", "embedded-player", "embedded_player_renders_and_tears_down_local_video", "--", "--ignored", "--nocapture"]),
               ("Shorts GL replacement and EOF", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--locked", "--features", "embedded-player", "shorts_players_can_replace_and_teardown_without_stale_eof", "--", "--ignored", "--nocapture"]),
-              ("Shorts main-window queue integration", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--locked", "--features", "embedded-player", "shorts_main_window_auto_advance_and_wait_for_page", "--", "--ignored", "--nocapture"]),
+              ("Shorts main-window queue integration", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--locked", "--features", "embedded-player", "shorts_main_window_loop_seek_dock_and_queue", "--", "--ignored", "--nocapture"]),
               ("Build playback comparison", ["cargo", "build", "-q", "--locked", "--features", "embedded-player"]),
               ("Playback comparison local integration", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "python3", "tests/playback_comparison.py"]),
               ("Wayland headless software-renderer fallback", ["bash", "tests/wayland_smoke.sh"]),

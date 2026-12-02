@@ -160,8 +160,6 @@ pub struct MainWindow {
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     content_overlay: Overlay,
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-    content_stack: gtk4::Stack,
-    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     shorts_view: crate::ui::shorts_view::ShortsView,
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     queue_overlay_host: GtkBox,
@@ -171,6 +169,10 @@ pub struct MainWindow {
     shorts_external_fallback: Cell<bool>,
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     shorts_waiting_for_page: Cell<bool>,
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    shorts_scroll_gate: RefCell<crate::ui::shorts_playback::ScrollGate>,
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    shorts_scroll_start: std::time::Instant,
     #[cfg(all(test, feature = "embedded-player", target_os = "linux"))]
     embedded_test_stream: RefCell<Option<crate::player::mpv::ResolvedPlayback>>,
     pub mpv_session: RefCell<Option<Arc<MpvSession>>>,
@@ -632,19 +634,18 @@ impl MainWindow {
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
         let shorts_view = crate::ui::shorts_view::ShortsView::new();
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        let content_stack = {
-            let stack = gtk4::Stack::new();
-            stack.set_hexpand(true);
-            stack.set_vexpand(true);
-            stack.set_hhomogeneous(false);
-            stack.set_vhomogeneous(false);
-            stack.add_named(&nav_view, Some("browse"));
-            stack.add_named(&shorts_view.root, Some("shorts"));
-            stack.set_visible_child_name("browse");
-            stack
+        let content_box = {
+            let content = GtkBox::new(Orientation::Horizontal, 0);
+            content.set_hexpand(true);
+            content.set_vexpand(true);
+            nav_view.set_hexpand(true);
+            nav_view.set_vexpand(true);
+            content.append(&nav_view);
+            content.append(&shorts_view.root);
+            content
         };
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        content_overlay.set_child(Some(&content_stack));
+        content_overlay.set_child(Some(&content_box));
         #[cfg(not(all(feature = "embedded-player", target_os = "linux")))]
         content_overlay.set_child(Some(&nav_view));
 
@@ -809,8 +810,6 @@ impl MainWindow {
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
             content_overlay,
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-            content_stack,
-            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
             shorts_view,
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
             queue_overlay_host,
@@ -820,6 +819,10 @@ impl MainWindow {
             shorts_external_fallback: Cell::new(false),
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
             shorts_waiting_for_page: Cell::new(false),
+            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+            shorts_scroll_gate: RefCell::new(crate::ui::shorts_playback::ScrollGate::default()),
+            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+            shorts_scroll_start: std::time::Instant::now(),
             #[cfg(all(test, feature = "embedded-player", target_os = "linux"))]
             embedded_test_stream: RefCell::new(None),
             mpv_session: RefCell::new(None),
@@ -1081,12 +1084,19 @@ impl MainWindow {
                         w.shorts_cols.set(s_cols);
                         w.rail.container.set_visible(!narrow);
                         b_bar.set_visible(narrow);
+                        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+                        w.update_shorts_layout();
                         w.player_card.set_narrow_mode(narrow);
                         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
                         w.queue_overlay_host.set_halign(if narrow { Align::Fill } else { Align::End });
                         w.apply_side_margins();
                         w.update_flow_columns();
-                        w.notify_channels_layout(narrow, compact, g_cols, s_cols);
+                        let (effective_grid, effective_shorts) = w.effective_flow_columns();
+                        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+                        let effective_compact = compact || (w.shorts_view.root.is_visible() && !compact);
+                        #[cfg(not(all(feature = "embedded-player", target_os = "linux")))]
+                        let effective_compact = compact;
+                        w.notify_channels_layout(narrow, effective_compact, effective_grid, effective_shorts);
 
                         let next_layout = w.list_card_layout();
                         if prev_layout != next_layout {
@@ -1463,7 +1473,7 @@ impl MainWindow {
             .unwrap_or(false);
         let has_history = !self.nav_history.borrow().is_empty();
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        let shorts_visible = self.content_stack.visible_child_name().as_deref() == Some("shorts");
+        let shorts_visible = self.shorts_view.root.is_visible() && !self.nav_view.is_visible();
         #[cfg(not(all(feature = "embedded-player", target_os = "linux")))]
         let shorts_visible = false;
         self.back_btn.set_visible(shorts_visible || on_subpage || has_history);
@@ -1609,8 +1619,17 @@ impl MainWindow {
         }
     }
 
+    fn effective_flow_columns(&self) -> (u32, u32) {
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        let docked = self.shorts_view.root.is_visible() && !self.is_compact.get();
+        #[cfg(not(all(feature = "embedded-player", target_os = "linux")))]
+        let docked = false;
+        let reduction = if docked { 1 } else { 0 };
+        (self.grid_cols.get().saturating_sub(reduction).max(1), self.shorts_cols.get().saturating_sub(if docked { 2 } else { 0 }).max(1))
+    }
+
     fn update_flow_columns(&self) {
-        let cols = self.grid_cols.get();
+        let (cols, scols) = self.effective_flow_columns();
         match self.view_mode.get() {
             ViewMode::Grid => {
                 self.flow_box.set_homogeneous(true);
@@ -1620,7 +1639,6 @@ impl MainWindow {
                 self.flow_box.set_row_spacing(24);
             }
             ViewMode::ShortsGrid => {
-                let scols = self.shorts_cols.get();
                 self.flow_box.set_homogeneous(true);
                 self.flow_box.set_min_children_per_line(scols);
                 self.flow_box.set_max_children_per_line(scols);
@@ -2314,7 +2332,7 @@ impl MainWindow {
             }
 
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-            let shorts_visible = w.content_stack.visible_child_name().as_deref() == Some("shorts");
+            let shorts_visible = w.shorts_view.root.is_visible() && !w.nav_view.is_visible();
             #[cfg(not(all(feature = "embedded-player", target_os = "linux")))]
             let shorts_visible = false;
             if (key == gdk::Key::Return || key == gdk::Key::KP_Enter) && !in_editable && !shorts_visible {
@@ -2753,24 +2771,67 @@ impl MainWindow {
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
         {
             let card = self.player_card.clone();
-            self.shorts_view.back.connect_clicked(move |_| card.close_btn.emit_clicked());
-            let card = self.player_card.clone();
-            self.shorts_view.previous.connect_clicked(move |_| card.prev_btn.emit_clicked());
-            let card = self.player_card.clone();
-            self.shorts_view.play_pause.connect_clicked(move |_| card.play_pause_btn.emit_clicked());
-            let card = self.player_card.clone();
-            self.shorts_view.next.connect_clicked(move |_| card.next_btn.emit_clicked());
+            self.shorts_view.close.connect_clicked(move |_| card.close_btn.emit_clicked());
+
+            // A single gesture distinguishes a tap/click from a vertical touch swipe.
+            let drag = gtk4::GestureDrag::new();
+            drag.set_button(1);
+            let slot = self.shorts_view.video_slot.downgrade();
+            drag.connect_drag_begin(move |_, _, _| { if let Some(slot) = slot.upgrade() { slot.grab_focus(); } });
             let weak = Rc::downgrade(self);
-            self.shorts_view.seek_back.connect_clicked(move |_| {
-                if let Some(w) = weak.upgrade() {
-                    if let Some(player) = w.embedded_player.borrow().as_ref() { player.seek_relative(-10.0); }
+            drag.connect_drag_end(move |_, x, y| {
+                let Some(w) = weak.upgrade() else { return };
+                if y.abs() >= 45.0 && y.abs() > x.abs() {
+                    if y < 0.0 { w.player_card.next_btn.emit_clicked(); }
+                    else { w.player_card.prev_btn.emit_clicked(); }
+                } else if x.abs() < 12.0 && y.abs() < 12.0 {
+                    w.player_card.play_pause_btn.emit_clicked();
                 }
             });
+            self.shorts_view.video_slot.add_controller(drag);
+
+            let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+            scroll.set_propagation_phase(gtk4::PropagationPhase::Capture);
             let weak = Rc::downgrade(self);
-            self.shorts_view.seek_forward.connect_clicked(move |_| {
+            scroll.connect_scroll(move |_, _, dy| {
                 if let Some(w) = weak.upgrade() {
-                    if let Some(player) = w.embedded_player.borrow().as_ref() { player.seek_relative(10.0); }
+                    let ms = w.shorts_scroll_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    let direction = w.shorts_scroll_gate.borrow_mut().push(dy, ms);
+                    match direction {
+                        Some(1) => w.player_card.next_btn.emit_clicked(),
+                        Some(-1) => w.player_card.prev_btn.emit_clicked(),
+                        _ => {}
+                    }
                 }
+                glib::Propagation::Stop
+            });
+            self.shorts_view.video_overlay.add_controller(scroll);
+
+            let keys = EventControllerKey::new();
+            let weak = Rc::downgrade(self);
+            keys.connect_key_pressed(move |_, key, _, _| {
+                let Some(w) = weak.upgrade() else { return glib::Propagation::Proceed };
+                match key {
+                    gdk::Key::space => w.player_card.play_pause_btn.emit_clicked(),
+                    gdk::Key::Down => w.player_card.next_btn.emit_clicked(),
+                    gdk::Key::Up => w.player_card.prev_btn.emit_clicked(),
+                    gdk::Key::Escape => w.player_card.close_btn.emit_clicked(),
+                    _ => return glib::Propagation::Proceed,
+                }
+                glib::Propagation::Stop
+            });
+            self.shorts_view.video_slot.add_controller(keys);
+            let weak = Rc::downgrade(self);
+            let duration = self.shorts_view.duration.clone();
+            self.shorts_view.progress.connect_change_value(move |_, _, fraction| {
+                if let Some(w) = weak.upgrade() {
+                    if duration.get() > 0.0 {
+                        if let Some(player) = w.embedded_player.borrow().as_ref() {
+                            player.seek_absolute(fraction.clamp(0.0, 1.0) * duration.get());
+                        }
+                    }
+                }
+                glib::Propagation::Proceed
             });
         }
 
@@ -3644,15 +3705,29 @@ impl MainWindow {
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn update_shorts_layout(&self) {
+        let active = self.shorts_view.root.is_visible();
+        let full = active && self.is_compact.get();
+        self.nav_view.set_visible(!full);
+        self.shorts_view.root.set_hexpand(full);
+        self.shorts_view.root.set_width_request(if full { -1 } else { 360 });
+        self.update_flow_columns();
+        let (grid, shorts) = self.effective_flow_columns();
+        self.notify_channels_layout(self.is_narrow.get(), self.is_compact.get() || (active && !full), grid, shorts);
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     fn show_browsing_content(&self) {
-        self.content_stack.set_visible_child_name("browse");
+        self.shorts_view.root.set_visible(false);
+        self.nav_view.set_visible(true);
         self.queue_overlay_host.set_visible(true);
+        self.update_shorts_layout();
         self.update_back_button_visibility();
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     fn dismiss_shorts_for_navigation(&self) -> bool {
-        if self.content_stack.visible_child_name().as_deref() != Some("shorts") { return false; }
+        if !self.shorts_view.root.is_visible() || self.nav_view.is_visible() { return false; }
         self.player_card.close_btn.emit_clicked();
         true
     }
@@ -3662,7 +3737,8 @@ impl MainWindow {
         self.shorts_view.set_item(video, self.player_card.current_idx(), self.player_card.queue_len());
         self.shorts_view.set_status("Preparing video…");
         self.queue_overlay_host.set_visible(false);
-        self.content_stack.set_visible_child_name("shorts");
+        self.shorts_view.root.set_visible(true);
+        self.update_shorts_layout();
         self.update_back_button_visibility();
     }
 
@@ -3705,10 +3781,11 @@ impl MainWindow {
             }
             NextAction::Finish => {
                 self.shorts_waiting_for_page.set(false);
-                self.player_card.set_playing(false);
                 self.player_card.set_loading(false);
+                let paused = self.embedded_player.borrow().as_ref().map(|player| player.is_paused()).unwrap_or(true);
+                self.player_card.set_playing(!paused);
+                self.shorts_view.set_playing(!paused);
                 self.shorts_view.set_status("End of Shorts queue");
-                self.shorts_view.set_playing(false);
             }
         }
     }
@@ -3772,8 +3849,11 @@ impl MainWindow {
                         if shorts { w.shorts_view.set_playing(!paused); }
                     },
                     EmbeddedEvent::Ended => {
-                        if shorts { w.shorts_eof(); }
-                        else {
+                        if shorts {
+                            w.shorts_view.set_status("End of Short · scroll for the next");
+                            w.shorts_view.set_playing(false);
+                            w.player_card.set_playing(false);
+                        } else {
                             w.player_card.set_playing(false);
                             w.player_card.set_loading(false);
                             if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_status("Video ended · use Next to continue"); }
@@ -3959,10 +4039,6 @@ impl MainWindow {
                     *w.queue_continuation.borrow_mut() = next_cont;
                     if has_items {
                         let added = w.player_card.append_items(paged.items);
-                        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-                        if w.content_stack.visible_child_name().as_deref() == Some("shorts") {
-                            w.shorts_view.set_count(w.player_card.current_idx(), w.player_card.queue_len());
-                        }
                         if !added.is_empty() && w.mpv_sync_gen.get() > 0 {
                             if let Some(session) = w.mpv_session.borrow().as_ref() {
                                 if session.is_alive() {
@@ -3997,10 +4073,6 @@ impl MainWindow {
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
         let explicitly_short = summary.is_short;
         self.player_card.add_item(summary);
-        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        if self.content_stack.visible_child_name().as_deref() == Some("shorts") {
-            self.shorts_view.set_count(self.player_card.current_idx(), self.player_card.queue_len());
-        }
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
         if !explicitly_short && Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode() && self.use_embedded_player() {
             self.embedded_fallback("Mixed queue");
@@ -4443,8 +4515,8 @@ impl MainWindow {
             on_open_playlist,
             self.is_narrow.get(),
             self.is_compact.get(),
-            self.grid_cols.get(),
-            self.shorts_cols.get(),
+            self.effective_flow_columns().0,
+            self.effective_flow_columns().1,
         );
 
         self.open_channels.borrow_mut().push(channel_page.clone());
@@ -6759,7 +6831,7 @@ mod shorts_ui_tests {
 
     #[test]
     #[ignore = "requires Xvfb, GL, ffmpeg and libmpv"]
-    fn shorts_main_window_auto_advance_and_wait_for_page() {
+    fn shorts_main_window_loop_seek_dock_and_queue() {
         let tmp = std::env::temp_dir().join(format!("rusty-shorts-ui-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         std::env::set_var("XDG_CONFIG_HOME", tmp.join("config"));
@@ -6784,58 +6856,66 @@ mod shorts_ui_tests {
         w.present();
         w.play_queue_from(vec![item("one", true), item("two", true)], 0, Quality::P360, true);
         let first_seq = w.playback_seq.get();
-        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("shorts"));
+        assert!(w.shorts_view.root.is_visible());
+        assert!(w.nav_view.is_visible(), "wide browsing remains available");
         assert!(!w.queue_overlay_host.is_visible(), "no floating queue during Shorts");
         assert_eq!(w.embedded_player.borrow().as_ref().unwrap().root.parent().as_ref(), Some(w.shorts_view.video_slot.upcast_ref()));
-        wait_until(Duration::from_secs(20), || w.player_card.current_idx() == 1);
-        assert!(w.playback_seq.get() != first_seq, "EOF must start a new item");
-        assert!(w.embedded_player.borrow().as_ref().unwrap().root.is_visible());
-        assert!(w.mpv_session.borrow().is_none());
-        let second_seq = w.playback_seq.get();
-        wait_until(Duration::from_secs(20), || w.mpv_pos.get() > 0.5);
-        // A stale EOF from the first engine must not skip or restart item two.
-        assert_eq!(w.playback_seq.get(), second_seq);
-        assert_eq!(w.player_card.current_idx(), 1);
-        assert!(!w.queue_overlay_host.is_visible());
-        w.shorts_view.previous.emit_clicked();
-        assert_eq!(w.player_card.current_idx(), 0, "inline previous button");
-        w.shorts_view.next.emit_clicked();
-        assert_eq!(w.player_card.current_idx(), 1, "inline next button");
-        w.shorts_view.play_pause.emit_clicked();
-        w.shorts_view.play_pause.emit_clicked();
+        wait_until(Duration::from_secs(20), || w.mpv_pos.get() > 1.2);
+        wait_until(Duration::from_secs(20), || w.mpv_pos.get() < 0.5);
+        assert_eq!(w.player_card.current_idx(), 0, "the first Short must loop, not advance");
+        assert_eq!(w.playback_seq.get(), first_seq, "looping must not recreate the player");
+        assert!(!w.shorts_view.progress.is_visible(), "seek bar hidden while playing");
+        w.player_card.play_pause_btn.emit_clicked();
+        wait_until(Duration::from_secs(10), || w.shorts_view.progress.is_visible());
+        assert!(w.shorts_view.progress.is_sensitive());
+        // Emit the same GTK range signal generated by clicking/dragging the scale.
+        let _: bool = w.shorts_view.progress.emit_by_name("change-value", &[&gtk4::ScrollType::Jump, &0.7_f64]);
+        wait_until(Duration::from_secs(10), || w.mpv_pos.get() > 1.1);
+        assert!(w.shorts_view.progress.is_visible(), "seeking should leave playback paused");
+        w.player_card.play_pause_btn.emit_clicked();
+        wait_until(Duration::from_secs(10), || !w.shorts_view.progress.is_visible());
+        w.reset_nav_root(|| {});
+        assert!(w.shorts_view.root.is_visible(), "wide navigation must not stop Shorts");
+        w.player_card.next_btn.emit_clicked();
+        assert_eq!(w.player_card.current_idx(), 1, "next changes the Short");
+        w.player_card.prev_btn.emit_clicked();
+        assert_eq!(w.player_card.current_idx(), 0, "previous changes the Short");
 
-        // Adding a non-Short must switch the mixed queue to external MPV,
-        // without leaving the old embedded renderer alive.
+        // Adding a non-Short switches the mixed queue to external MPV.
         w.queue_video(item("long-added", false));
         assert!(w.shorts_external_fallback.get());
         assert!(w.embedded_player.borrow().is_none());
-        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("browse"));
-        assert!(w.queue_overlay_host.is_visible(), "external MPV keeps its player card");
+        assert!(!w.shorts_view.root.is_visible());
+        assert!(w.nav_view.is_visible());
+        assert!(w.queue_overlay_host.is_visible());
         assert!(w.mpv_session.borrow().is_some());
         assert_eq!(w.player_card.queue_len(), 3);
 
-        // Simulate a continuation fetch still running when the only item ends.
+        // A user-requested next at the end waits for an in-flight page.
         w.play_queue_from(vec![item("page-one", true)], 0, Quality::P360, true);
         w.queue_cont_fetching.set(true);
-        wait_until(Duration::from_secs(20), || w.shorts_waiting_for_page.get());
+        w.shorts_eof();
+        assert!(w.shorts_waiting_for_page.get());
         w.player_card.append_items(vec![item("page-two", true)]);
         w.queue_cont_fetching.set(false);
         w.shorts_eof();
-        assert_eq!(w.player_card.current_idx(), 1, "a late page should resume playback");
+        assert_eq!(w.player_card.current_idx(), 1);
         assert!(!w.shorts_waiting_for_page.get());
-        w.shorts_view.back.emit_clicked();
-        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("browse"));
+        // The narrow layout takes only the content area without recreating GL.
+        w.is_compact.set(true);
+        let seq = w.playback_seq.get();
+        w.update_shorts_layout();
+        assert!(!w.nav_view.is_visible());
+        assert!(w.shorts_view.root.is_visible());
+        w.is_compact.set(false);
+        w.update_shorts_layout();
+        assert!(w.nav_view.is_visible());
+        assert_eq!(w.playback_seq.get(), seq, "resizing must not restart playback");
+        w.shorts_view.close.emit_clicked();
+        assert!(!w.shorts_view.root.is_visible());
+        assert!(w.nav_view.is_visible());
         assert!(w.queue_overlay_host.is_visible());
         assert!(w.player_card.is_empty());
-        assert!(w.embedded_player.borrow().is_none(), "close must release the player");
-        w.play_queue_from(vec![item("back-test", true)], 0, Quality::P360, true);
-        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("shorts"));
-        w.go_back();
-        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("browse"), "header back restores browsing");
-        assert!(w.player_card.is_empty());
-        w.play_queue_from(vec![item("nav-test", true)], 0, Quality::P360, true);
-        w.reset_nav_root(|| {});
-        assert_eq!(w.content_stack.visible_child_name().as_deref(), Some("browse"), "other navigation dismisses Shorts");
         assert!(w.embedded_player.borrow().is_none());
         w.player_card.set_queue(vec![item("long", false)], 0, false);
         assert!(!w.use_embedded_player(), "normal videos must stay external");

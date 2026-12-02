@@ -1,141 +1,151 @@
-//! Main-content presentation for the opt-in embedded Shorts player.
-use crate::backend::models::{format_duration, VideoSummary};
+//! Docked, gesture-driven presentation for the opt-in Shorts player.
+use crate::backend::models::VideoSummary;
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, Label, Orientation, ProgressBar};
-use libadwaita as adw;
+use gtk4::{Align, Box as GtkBox, Button, EventControllerMotion, GestureClick, Label, Orientation, Overlay, Scale};
+use std::cell::Cell;
+use std::rc::Rc;
 
 pub struct ShortsView {
     pub root: GtkBox,
     pub video_slot: GtkBox,
-    pub back: Button,
-    pub previous: Button,
-    pub play_pause: Button,
-    pub seek_back: Button,
-    pub seek_forward: Button,
-    pub next: Button,
+    pub video_overlay: Overlay,
+    pub close: Button,
+    pub progress: Scale,
+    pub duration: Rc<Cell<f64>>,
+    pub scrubbing: Rc<Cell<bool>>,
     title: Label,
     channel: Label,
-    position: Label,
     status: Label,
-    progress: ProgressBar,
-    time: Label,
 }
 
 impl ShortsView {
     pub fn new() -> Self {
         let root = GtkBox::new(Orientation::Vertical, 0);
-        root.add_css_class("yr-shorts-page");
-        root.set_hexpand(true);
+        root.add_css_class("yr-shorts-dock");
+        root.set_hexpand(false);
         root.set_vexpand(true);
+        root.set_visible(false);
 
-        let header = GtkBox::new(Orientation::Horizontal, 10);
-        header.add_css_class("yr-shorts-header");
-        let back = Button::with_label("Back to browsing");
-        back.add_css_class("yr-shorts-back");
-        back.set_tooltip_text(Some("Stop playback and return to browsing"));
-        let heading = Label::new(Some("Shorts"));
-        heading.add_css_class("yr-shorts-heading");
-        heading.set_hexpand(true);
-        heading.set_halign(Align::Center);
-        let position = Label::new(None);
-        position.add_css_class("yr-shorts-count");
-        header.append(&back);
-        header.append(&heading);
-        header.append(&position);
-        root.append(&header);
-
-        let body = GtkBox::new(Orientation::Vertical, 0);
-        body.add_css_class("yr-shorts-body");
-        body.set_hexpand(true);
-        body.set_vexpand(true);
+        let frame = gtk4::AspectFrame::new(0.5, 0.5, 9.0 / 16.0, false);
+        frame.set_hexpand(true);
+        frame.set_vexpand(true);
+        let video_overlay = Overlay::new();
+        video_overlay.set_overflow(gtk4::Overflow::Hidden);
+        video_overlay.add_css_class("yr-shorts-surface");
         let video_slot = GtkBox::new(Orientation::Vertical, 0);
         video_slot.set_hexpand(true);
         video_slot.set_vexpand(true);
-        body.append(&video_slot);
+        video_slot.set_focusable(true);
+        video_slot.set_tooltip_text(Some("Click to pause or resume · scroll for another Short"));
+        video_overlay.set_child(Some(&video_slot));
 
-        let title = Label::new(None);
-        title.add_css_class("yr-shorts-title");
-        title.set_halign(Align::Start);
-        title.set_xalign(0.0);
-        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        title.set_max_width_chars(45);
+        let metadata = GtkBox::new(Orientation::Vertical, 3);
+        metadata.add_css_class("yr-shorts-overlay-meta");
+        metadata.set_halign(Align::Fill);
+        metadata.set_valign(Align::End);
+        metadata.set_can_target(false);
         let channel = Label::new(None);
-        channel.add_css_class("yr-shorts-channel");
+        channel.add_css_class("yr-shorts-overlay-channel");
         channel.set_halign(Align::Start);
         channel.set_xalign(0.0);
         channel.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        body.append(&title);
-        body.append(&channel);
+        let title = Label::new(None);
+        title.add_css_class("yr-shorts-overlay-title");
+        title.set_halign(Align::Start);
+        title.set_xalign(0.0);
+        title.set_wrap(true);
+        title.set_lines(2);
+        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        metadata.append(&channel);
+        metadata.append(&title);
+        video_overlay.add_overlay(&metadata);
 
-        let progress = ProgressBar::new();
-        progress.add_css_class("yr-shorts-progress");
-        body.append(&progress);
-        let meta = GtkBox::new(Orientation::Horizontal, 4);
-        let status = Label::new(Some("Preparing video…"));
-        status.add_css_class("yr-shorts-status");
-        status.set_hexpand(true);
-        status.set_halign(Align::Start);
-        status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        let time = Label::new(Some("0:00 / 0:00"));
-        time.add_css_class("yr-shorts-status");
-        meta.append(&status);
-        meta.append(&time);
-        body.append(&meta);
+        let status = Label::new(None);
+        status.add_css_class("yr-shorts-overlay-status");
+        status.set_halign(Align::Center);
+        status.set_valign(Align::Center);
+        status.set_can_target(false);
+        status.set_visible(false);
+        video_overlay.add_overlay(&status);
 
-        let controls = GtkBox::new(Orientation::Horizontal, 10);
-        controls.add_css_class("yr-shorts-controls");
-        controls.set_halign(Align::Center);
-        let previous = Button::from_icon_name("media-skip-backward-symbolic");
-        previous.set_tooltip_text(Some("Previous Short"));
-        previous.add_css_class("yr-shorts-control");
-        let seek_back = Button::from_icon_name("media-seek-backward-symbolic");
-        seek_back.set_tooltip_text(Some("Back 10 seconds"));
-        seek_back.add_css_class("yr-shorts-control");
-        let play_pause = Button::from_icon_name("media-playback-pause-symbolic");
-        play_pause.set_tooltip_text(Some("Play / Pause"));
-        play_pause.add_css_class("yr-shorts-control");
-        play_pause.add_css_class("yr-shorts-play");
-        let seek_forward = Button::from_icon_name("media-seek-forward-symbolic");
-        seek_forward.set_tooltip_text(Some("Forward 10 seconds"));
-        seek_forward.add_css_class("yr-shorts-control");
-        let next = Button::from_icon_name("media-skip-forward-symbolic");
-        next.set_tooltip_text(Some("Next Short"));
-        next.add_css_class("yr-shorts-control");
-        controls.append(&previous);
-        controls.append(&seek_back);
-        controls.append(&play_pause);
-        controls.append(&seek_forward);
-        controls.append(&next);
-        body.append(&controls);
+        let progress = Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.001);
+        progress.add_css_class("yr-shorts-seek");
+        progress.set_draw_value(false);
+        progress.set_hexpand(true);
+        progress.set_halign(Align::Fill);
+        progress.set_valign(Align::End);
+        progress.set_tooltip_text(Some("Seek while paused"));
+        progress.set_visible(false);
+        video_overlay.add_overlay(&progress);
+        let scrubbing = Rc::new(Cell::new(false));
+        let capture = GestureClick::new();
+        capture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        {
+            let scrubbing = scrubbing.clone();
+            capture.connect_pressed(move |_, _, _, _| scrubbing.set(true));
+        }
+        {
+            let scrubbing = scrubbing.clone();
+            capture.connect_released(move |_, _, _, _| scrubbing.set(false));
+        }
+        {
+            let scrubbing = scrubbing.clone();
+            capture.connect_stopped(move |_| scrubbing.set(false));
+        }
+        progress.add_controller(capture);
 
-        let clamp = adw::Clamp::builder().maximum_size(460).tightening_threshold(380)
-            .hexpand(true).vexpand(true).child(&body).build();
-        root.append(&clamp);
-        Self { root, video_slot, back, previous, play_pause, seek_back, seek_forward, next, title, channel, position, status, progress, time }
+        let close = Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("yr-shorts-close");
+        close.set_tooltip_text(Some("Close Shorts"));
+        close.set_halign(Align::End);
+        close.set_valign(Align::Start);
+        close.set_margin_top(10);
+        close.set_margin_end(10);
+        close.set_opacity(0.0);
+        video_overlay.add_overlay(&close);
+        let motion = EventControllerMotion::new();
+        let hovered = Rc::new(Cell::new(false));
+        {
+            let close = close.clone();
+            let hovered = hovered.clone();
+            motion.connect_enter(move |_, _, _| { hovered.set(true); close.set_opacity(1.0); });
+        }
+        {
+            let close = close.clone();
+            let hovered = hovered.clone();
+            motion.connect_leave(move |_| { hovered.set(false); if !close.has_focus() { close.set_opacity(0.0); } });
+        }
+        video_overlay.add_controller(motion);
+        close.connect_has_focus_notify(move |button| { button.set_opacity(if button.has_focus() || hovered.get() { 1.0 } else { 0.0 }); });
+
+        frame.set_child(Some(&video_overlay));
+        root.append(&frame);
+        Self { root, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, status }
     }
 
-    pub fn set_item(&self, video: &VideoSummary, index: usize, count: usize) {
+    pub fn set_item(&self, video: &VideoSummary, _index: usize, _count: usize) {
         self.title.set_text(&video.title);
         self.channel.set_text(&video.channel_name);
-        self.set_count(index, count);
-        self.set_progress(0.0, video.duration_seconds.unwrap_or(0) as f64);
+        self.duration.set(video.duration_seconds.unwrap_or(0) as f64);
+        self.scrubbing.set(false);
+        self.progress.set_value(0.0);
         self.set_playing(true);
     }
-
-    pub fn set_count(&self, index: usize, count: usize) {
-        self.position.set_text(&format!("{} / {}", index + 1, count));
+    pub fn set_status(&self, text: &str) {
+        let show = !text.is_empty() && text != "Playing";
+        self.status.set_text(text);
+        self.status.set_visible(show);
     }
-
-    pub fn set_status(&self, text: &str) { self.status.set_text(text); }
-
     pub fn set_playing(&self, playing: bool) {
-        self.play_pause.set_icon_name(if playing { "media-playback-pause-symbolic" } else { "media-playback-start-symbolic" });
+        self.progress.set_visible(!playing);
+        self.progress.set_sensitive(self.duration.get() > 0.0);
     }
-
     pub fn set_progress(&self, elapsed: f64, duration: f64) {
-        let elapsed = if elapsed.is_finite() { elapsed.max(0.0) } else { 0.0 };
         let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
-        self.progress.set_fraction(if duration > 0.0 { (elapsed / duration).clamp(0.0, 1.0) } else { 0.0 });
-        self.time.set_text(&format!("{} / {}", format_duration(elapsed as u64), format_duration(duration as u64)));
+        self.duration.set(duration);
+        self.progress.set_sensitive(duration > 0.0);
+        if !self.scrubbing.get() && duration > 0.0 && elapsed.is_finite() {
+            self.progress.set_value((elapsed / duration).clamp(0.0, 1.0));
+        }
     }
 }

@@ -669,44 +669,20 @@ scrolledwindow:focus {
   box-shadow: 0 8px 28px alpha(black, 0.35);
 }
 
-/* Shorts are a proper content page, not another floating player card. */
-.yr-shorts-page { background: @yr_bg; }
-.yr-shorts-header { padding: 14px 24px 6px; }
-.yr-shorts-heading {
-  font-family: "Playfair Display", "DejaVu Serif", serif;
-  font-size: 20px;
-  font-weight: 500;
-  color: @yr_text;
-}
-.yr-shorts-back {
-  background: transparent;
-  border: 1px solid alpha(@yr_text, 0.16);
-  border-radius: 18px;
-  color: @yr_text2;
-  box-shadow: none;
-  padding: 6px 12px;
-  min-height: 24px;
-}
-.yr-shorts-back:hover { background: alpha(@yr_text, 0.08); color: @yr_text; }
-.yr-shorts-count, .yr-shorts-status { font-size: 12px; color: @yr_text2; }
-.yr-shorts-body { padding: 4px 16px 14px; }
+/* Docked Shorts video: metadata overlays the video; seek appears only when paused. */
+.yr-shorts-dock { background: @yr_bg; padding: 12px; border-left: 1px solid alpha(@yr_text, 0.08); }
+.yr-shorts-surface, .yr-shorts-screen { background: #090807; border-radius: 12px; }
 .yr-shorts-video { background: transparent; }
-.yr-shorts-screen { background: #090807; border-radius: 14px; }
-.yr-shorts-title { margin-top: 10px; font-size: 15px; font-weight: 600; color: @yr_text; }
-.yr-shorts-channel { margin-top: 2px; margin-bottom: 8px; font-size: 12px; color: @yr_text2; }
-.yr-shorts-progress trough { min-height: 3px; border-radius: 4px; background: alpha(@yr_text, 0.15); }
-.yr-shorts-progress progress { min-height: 3px; border-radius: 4px; background: @yr_accent; }
-.yr-shorts-controls { margin-top: 8px; }
-.yr-shorts-control {
-  min-width: 38px;
-  min-height: 38px;
-  padding: 0;
-  border-radius: 999px;
-  border: 1px solid alpha(@yr_text, 0.12);
-  background: alpha(@yr_text, 0.06);
-  color: @yr_text;
-  box-shadow: none;
+.yr-shorts-overlay-meta {
+  padding: 36px 14px 25px;
+  background: linear-gradient(to top, alpha(black, 0.85), alpha(black, 0));
 }
-.yr-shorts-control:hover { background: alpha(@yr_text, 0.13); }
-.yr-shorts-play { background: @yr_accent; color: @yr_on_accent; border: none; }
-.yr-shorts-play:hover { background: @yr_accent_hi; }
+.yr-shorts-overlay-channel { color: white; font-weight: bold; font-size: 13px; }
+.yr-shorts-overlay-title { color: white; font-size: 13px; }
+.yr-shorts-overlay-status { color: white; background: alpha(black, 0.7); border-radius: 12px; padding: 7px 12px; }
+.yr-shorts-close { min-width: 32px; min-height: 32px; padding: 0; border-radius: 999px; color: white; background: alpha(black, 0.65); box-shadow: none; }
+.yr-shorts-close:hover { background: alpha(black, 0.85); }
+.yr-shorts-seek { padding: 0 2px 0; }
+.yr-shorts-seek trough { min-height: 3px; border-radius: 0; background: alpha(white, 0.4); }
+.yr-shorts-seek highlight { min-height: 3px; border-radius: 0; background: @yr_accent; }
+.yr-shorts-seek slider { min-height: 12px; min-width: 12px; border-radius: 99px; background: white; border: none; box-shadow: none; }
