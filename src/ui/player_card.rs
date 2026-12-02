@@ -500,6 +500,8 @@ impl PlayerCard {
         self.queue.borrow().clone()
     }
 
+    pub fn is_shorts_mode(&self) -> bool { self.is_shorts_mode.get() }
+
     pub fn queue_len(&self) -> usize {
         self.queue.borrow().len()
     }

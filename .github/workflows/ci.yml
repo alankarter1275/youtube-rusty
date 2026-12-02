@@ -77,6 +77,7 @@ jobs:
               ("cargo build", ["cargo", "build", "-q", "--locked"]),
               ("Embedded player tests", ["cargo", "test", "-q", "--locked", "--features", "embedded-player"]),
               ("Embedded player GL playback", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--locked", "--features", "embedded-player", "embedded_player_renders_and_tears_down_local_video", "--", "--ignored", "--nocapture"]),
+              ("Shorts GL replacement and EOF", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--locked", "--features", "embedded-player", "shorts_players_can_replace_and_teardown_without_stale_eof", "--", "--ignored", "--nocapture"]),
               ("Build playback comparison", ["cargo", "build", "-q", "--locked", "--features", "embedded-player"]),
               ("Playback comparison local integration", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "python3", "tests/playback_comparison.py"]),
               ("Wayland headless software-renderer fallback", ["bash", "tests/wayland_smoke.sh"]),

@@ -161,6 +161,10 @@ pub struct MainWindow {
     content_overlay: Overlay,
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     embedded_player: RefCell<Option<Rc<crate::ui::embedded_player::EmbeddedPlayer>>>,
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    shorts_external_fallback: Cell<bool>,
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    shorts_waiting_for_page: Cell<bool>,
     pub mpv_session: RefCell<Option<Arc<MpvSession>>>,
     mpv_player_cmd: RefCell<String>,
     mpv_became_active: Cell<bool>,
@@ -169,6 +173,7 @@ pub struct MainWindow {
     mpv_acked_gen: Cell<u64>,
     queue_continuation: RefCell<Option<QueueContinuation>>,
     queue_cont_fetching: Cell<bool>,
+    queue_epoch: Cell<u64>,
     playback_quality: Cell<Quality>,
     pub mpv_pos: Cell<f64>,
     pub mpv_duration: Cell<f64>,
@@ -770,6 +775,10 @@ impl MainWindow {
             content_overlay,
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
             embedded_player: RefCell::new(None),
+            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+            shorts_external_fallback: Cell::new(false),
+            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+            shorts_waiting_for_page: Cell::new(false),
             mpv_session: RefCell::new(None),
             mpv_player_cmd: RefCell::new(initial_settings.external_player.clone()),
             mpv_became_active: Cell::new(false),
@@ -778,6 +787,7 @@ impl MainWindow {
             mpv_acked_gen: Cell::new(0),
             queue_continuation: RefCell::new(None),
             queue_cont_fetching: Cell::new(false),
+            queue_epoch: Cell::new(0),
             playback_quality: Cell::new(initial_quality),
             mpv_pos: Cell::new(0.0),
             mpv_duration: Cell::new(0.0),
@@ -3382,6 +3392,9 @@ impl MainWindow {
 
     fn reset_mpv_queue_tracking(&self) {
         self.next_playback_seq();
+        self.queue_epoch.set(self.queue_epoch.get().wrapping_add(1));
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        self.shorts_waiting_for_page.set(false);
         self.mpv_sync_gen.set(0);
         self.mpv_acked_gen.set(0);
         *self.queue_continuation.borrow_mut() = None;
@@ -3453,6 +3466,9 @@ impl MainWindow {
         let _activity = crate::diagnostics::Activity::new("play_queue_handoff");
         let clamped_start = start_index.min(items.len() - 1);
         self.playback_quality.set(quality);
+        self.queue_epoch.set(self.queue_epoch.get().wrapping_add(1));
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        { self.shorts_external_fallback.set(false); self.shorts_waiting_for_page.set(false); }
         *self.queue_continuation.borrow_mut() = continuation;
         self.queue_cont_fetching.set(false);
         self.player_card.set_queue(items, clamped_start, shorts_mode);
@@ -3471,7 +3487,8 @@ impl MainWindow {
 
     fn jump_or_reload_queue_index(self: &Rc<Self>, target_idx: usize) {
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        if Self::use_embedded_player() {
+        if self.use_embedded_player() {
+            self.shorts_waiting_for_page.set(false);
             self.start_embedded_player();
             return;
         }
@@ -3519,8 +3536,56 @@ impl MainWindow {
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-    fn use_embedded_player() -> bool {
-        std::env::var_os("YOUTUBE_RUSTY_EMBEDDED_PLAYER").as_deref() == Some(std::ffi::OsStr::new("1"))
+    fn shorts_experiment_enabled() -> bool {
+        std::env::var_os("YOUTUBE_RUSTY_SHORTS_PLAYER").as_deref() == Some(std::ffi::OsStr::new("1"))
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn use_embedded_player(&self) -> bool {
+        let legacy = std::env::var_os("YOUTUBE_RUSTY_EMBEDDED_PLAYER").as_deref() == Some(std::ffi::OsStr::new("1"));
+        crate::ui::shorts_playback::use_embedded(Self::shorts_experiment_enabled(), legacy, self.player_card.is_shorts_mode(), self.shorts_external_fallback.get())
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn retire_embedded_player(&self) {
+        let player = self.embedded_player.borrow_mut().take();
+        if let Some(player) = player {
+            player.stop();
+            self.content_overlay.remove_overlay(&player.root);
+        }
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn embedded_fallback(self: &Rc<Self>, message: &str) {
+        self.shorts_external_fallback.set(true);
+        self.shorts_waiting_for_page.set(false);
+        self.toast_overlay.add_toast(adw::Toast::new(&format!("{message} · Switching to external MPV")));
+        self.start_external_queue();
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn shorts_eof(self: &Rc<Self>) {
+        use crate::ui::shorts_playback::{after_eof, NextAction};
+        let has_next = self.player_card.current_idx() + 1 < self.player_card.queue_len();
+        let page_pending = self.queue_cont_fetching.get() || self.queue_continuation.borrow().is_some();
+        match after_eof(has_next, page_pending) {
+            NextAction::Advance => {
+                self.shorts_waiting_for_page.set(false);
+                if self.player_card.advance_next().is_some() { self.start_embedded_player(); }
+            }
+            NextAction::WaitForPage => {
+                self.shorts_waiting_for_page.set(true);
+                self.player_card.set_loading(true);
+                if let Some(player) = self.embedded_player.borrow().as_ref() { player.set_status("Loading more Shorts…"); }
+                self.pump_queue_continuation();
+            }
+            NextAction::Finish => {
+                self.shorts_waiting_for_page.set(false);
+                self.player_card.set_playing(false);
+                self.player_card.set_loading(false);
+                if let Some(player) = self.embedded_player.borrow().as_ref() { player.set_status("End of Shorts queue"); }
+            }
+        }
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
@@ -3528,68 +3593,65 @@ impl MainWindow {
         use crate::ui::embedded_player::{EmbeddedEvent, EmbeddedPlayer};
         let Some(video) = self.player_card.current_video() else { return };
         let seq = self.next_playback_seq();
+        self.shorts_waiting_for_page.set(false);
+        // Retire the previous engine and its GLArea before making a new one.
+        // Per-item engines make late EOF/error events unambiguously stale.
+        self.retire_embedded_player();
+        if let Some(session) = self.mpv_session.borrow_mut().take() { session.shutdown(); }
+        self.mpv_sync_gen.set(0);
+        self.mpv_acked_gen.set(0);
         self.mpv_pos.set(0.0);
         self.mpv_duration.set(video.duration_seconds.unwrap_or(0) as f64);
         self.player_card.set_playing(true);
         self.player_card.set_loading(true);
         if self.settings_store.load().save_history { self.history_store.add(video.clone()); }
 
-        let existing_player = self.embedded_player.borrow().clone();
-        let player = if let Some(player) = existing_player {
-            player
-        } else {
-            let (sender, receiver) = async_channel::unbounded();
-            let player = match EmbeddedPlayer::new(self.settings_store.load().hardware_decoding, sender) {
-                Ok(player) => player,
-                Err(error) => {
-                    self.player_card.set_loading(false);
-                    self.player_card.set_playing(false);
-                    self.toast_overlay.add_toast(adw::Toast::new(&error));
-                    return;
-                }
-            };
-            self.content_overlay.add_overlay(&player.root);
-            let weak = Rc::downgrade(self);
-            player.close.connect_clicked(move |_| {
-                if let Some(w) = weak.upgrade() { w.player_card.close_btn.emit_clicked(); }
-            });
-            let weak = Rc::downgrade(self);
-            glib::spawn_future_local(async move {
-                while let Ok(event) = receiver.recv().await {
-                    let Some(w) = weak.upgrade() else { break };
-                    match event {
-                        EmbeddedEvent::Loaded => {
-                            w.player_card.set_loading(false);
-                            if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_status("In-window player · experimental"); }
-                        }
-                        EmbeddedEvent::Position(pos) => {
-                            w.mpv_pos.set(pos);
-                            w.player_card.set_progress(pos, w.mpv_duration.get());
-                        }
-                        EmbeddedEvent::Duration(dur) if dur > 0.0 => {
-                            w.mpv_duration.set(dur);
-                            w.player_card.set_progress(w.mpv_pos.get(), dur);
-                        }
-                        EmbeddedEvent::Pause(paused) => w.player_card.set_playing(!paused),
-                        EmbeddedEvent::Ended => {
+        let shorts = Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode();
+        let (sender, receiver) = async_channel::unbounded();
+        let hwdec = self.settings_store.load().hardware_decoding;
+        let created = if shorts { EmbeddedPlayer::new_shorts(hwdec, sender) } else { EmbeddedPlayer::new(hwdec, sender) };
+        let player = match created {
+            Ok(player) => player,
+            Err(_) => { self.embedded_fallback("In-window player unavailable"); return; }
+        };
+        self.content_overlay.add_overlay(&player.root);
+        let weak = Rc::downgrade(self);
+        player.close.connect_clicked(move |_| {
+            if let Some(w) = weak.upgrade() { w.player_card.close_btn.emit_clicked(); }
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(event) = receiver.recv().await {
+                let Some(w) = weak.upgrade() else { break };
+                if w.playback_seq.get() != seq { break; }
+                match event {
+                    EmbeddedEvent::Loaded => {
+                        w.player_card.set_loading(false);
+                        if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_status(if shorts { "Shorts · experimental" } else { "In-window player · experimental" }); }
+                    }
+                    EmbeddedEvent::Position(pos) => {
+                        w.mpv_pos.set(pos);
+                        w.player_card.set_progress(pos, w.mpv_duration.get());
+                    }
+                    EmbeddedEvent::Duration(dur) if dur > 0.0 => {
+                        w.mpv_duration.set(dur);
+                        w.player_card.set_progress(w.mpv_pos.get(), dur);
+                    }
+                    EmbeddedEvent::Pause(paused) => w.player_card.set_playing(!paused),
+                    EmbeddedEvent::Ended => {
+                        if shorts { w.shorts_eof(); }
+                        else {
                             w.player_card.set_playing(false);
                             w.player_card.set_loading(false);
                             if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_status("Video ended · use Next to continue"); }
                         }
-                        EmbeddedEvent::Error(error) => {
-                            w.player_card.set_loading(false);
-                            w.player_card.set_playing(false);
-                            if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_status("Playback unavailable"); }
-                            w.toast_overlay.add_toast(adw::Toast::new(&error));
-                        }
-                        _ => {}
                     }
+                    EmbeddedEvent::Error(_) => { w.embedded_fallback("In-window playback failed"); break; }
+                    _ => {}
                 }
-            });
-            *self.embedded_player.borrow_mut() = Some(player.clone());
-            player
-        };
-        player.stop();
+            }
+        });
+        *self.embedded_player.borrow_mut() = Some(player.clone());
         player.root.set_visible(true);
         player.set_status("Preparing video…");
         let engine = self.engine.clone();
@@ -3608,12 +3670,7 @@ impl MainWindow {
             let Some(player) = player else { return };
             match result.and_then(|stream| player.load(&stream)) {
                 Ok(()) => player.set_status("Loading video…"),
-                Err(error) => {
-                    player.set_status("Playback unavailable");
-                    w.player_card.set_loading(false);
-                    w.player_card.set_playing(false);
-                    w.toast_overlay.add_toast(adw::Toast::new(&format!("Could not play video: {error}")));
-                }
+                Err(_) => w.embedded_fallback("In-window playback failed"),
             }
         });
         self.prefetch_next_track_pool();
@@ -3622,33 +3679,31 @@ impl MainWindow {
 
     fn start_mpv_full_queue(self: &Rc<Self>) {
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        if Self::use_embedded_player() {
+        if self.use_embedded_player() {
             self.start_embedded_player();
             return;
         }
+        self.start_external_queue();
+    }
+
+    fn start_external_queue(self: &Rc<Self>) {
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        { self.shorts_waiting_for_page.set(false); self.retire_embedded_player(); }
         let all = self.player_card.all_items();
-        if all.is_empty() {
-            return;
-        }
+        if all.is_empty() { return; }
         let handoff = crate::diagnostics::Span::new("mpv_queue_handoff");
         let handoff_id = handoff.id();
         let cur_idx = self.player_card.current_idx().min(all.len() - 1);
         let _seq = self.next_playback_seq();
         let sync_gen = self.next_mpv_sync_gen();
-
         let quality = self.playback_quality.get();
         let session = self.ensure_mpv_session();
         session.set_default_quality(quality);
-
         self.mpv_became_active.set(false);
         self.mpv_pos.set(0.0);
         if let Some(cur) = all.get(cur_idx) {
-            self.mpv_duration
-                .set(cur.duration_seconds.unwrap_or(0) as f64);
-            if self.settings_store.load().save_history {
-                self.history_store.add(cur.clone());
-            }
-            // Resolve stream pool in parallel while MPV initializes its IPC socket
+            self.mpv_duration.set(cur.duration_seconds.unwrap_or(0) as f64);
+            if self.settings_store.load().save_history { self.history_store.add(cur.clone()); }
             let eng = self.engine.clone();
             let cur_id = cur.id.clone();
             let prefetch = crate::diagnostics::Span::child("mpv_current_prefetch", handoff_id);
@@ -3657,17 +3712,9 @@ impl MainWindow {
                 prefetch.finish(if ok { "ok" } else { "error_or_empty" });
             });
         }
-
         self.player_card.set_playing(true);
         self.player_card.set_loading(true);
-
-        session.load_queue(
-            &Self::to_mpv_queue_items(&all),
-            cur_idx,
-            quality == Quality::AudioOnly,
-            sync_gen,
-            handoff_id,
-        );
+        session.load_queue(&Self::to_mpv_queue_items(&all), cur_idx, quality == Quality::AudioOnly, sync_gen, handoff_id);
         handoff.finish("queue_attempted");
         self.prefetch_next_track_pool();
         self.pump_queue_continuation();
@@ -3717,7 +3764,7 @@ impl MainWindow {
         }
 
         self.queue_cont_fetching.set(true);
-        let seq = self.playback_seq.get();
+        let epoch = self.queue_epoch.get();
         let fallback_for_next = cont.fallback_details.clone();
         let is_shorts_for_next = cont.is_shorts;
         let engine = self.engine.clone();
@@ -3743,7 +3790,7 @@ impl MainWindow {
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            if w.playback_seq.get() != seq {
+            if w.queue_epoch.get() != epoch {
                 return;
             }
             w.queue_cont_fetching.set(false);
@@ -3778,6 +3825,8 @@ impl MainWindow {
                     *w.queue_continuation.borrow_mut() = None;
                 }
             }
+            #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+            if w.shorts_waiting_for_page.get() { w.shorts_eof(); }
         });
     }
 
@@ -3793,6 +3842,11 @@ impl MainWindow {
             title: summary.title.clone(),
         };
         self.player_card.add_item(summary);
+        #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+        if Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode() && self.use_embedded_player() {
+            self.embedded_fallback("Mixed queue");
+            return;
+        }
         if self.mpv_sync_gen.get() > 0 {
             if let Some(session) = self.mpv_session.borrow().as_ref() {
                 if session.is_alive() {

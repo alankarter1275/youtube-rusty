@@ -70,6 +70,31 @@ libmpv, so Intel systems may use a copy-back or software path. If initialization
 restart without the opt-in variable to return to the regular player. This does
 not change or delete settings, playlists, history or saved videos.
 
+### Experimental Shorts in the main window
+
+On Linux, close Rusty and launch this **separate opt-in** prototype:
+
+```fish
+env YOUTUBE_RUSTY_SHORTS_PLAYER=1 YOUTUBE_RUSTY_WAYLAND_DISPLAY=1 cargo run --release --features embedded-player
+```
+
+Explicit Shorts queues open in a portrait in-window player; ordinary videos
+remain in external MPV. Shorts automatically advance, including after a page
+of results arrives; use the player card for previous, next and pause. If an
+ordinary video is added to a Shorts queue, the queue switches to external MPV
+rather than guessing its type. The prototype falls back to external MPV after
+a reported initialization or playback error; turning off the variables returns
+to the default external player. It does not change settings or saved data.
+
+**Risk:** the native Wayland option is experimental. It improved one Intel
+machine, but crashed in libva-wayland on a headless software-rendering CI
+setup. Common software renderers are guarded, not all driver/compositor
+combinations. A native crash or graphics hang cannot be caught by Rusty, and
+could close the app; save other work before trying. Omit
+`YOUTUBE_RUSTY_WAYLAND_DISPLAY=1` to use the older, potentially slower embedded
+rendering path. External MPV continues to be available by omitting the Shorts
+variable, and user settings, history and playlists are not deleted.
+
 ### One-shot playback comparison
 
 With the optional in-window player dependencies installed, close any running
@@ -97,8 +122,9 @@ such as `not_wayland`, `software_gl_fallback`, or `attach_failed_fallback`.
 Acceptance does **not** prove hardware decoding, zero-copy, or improved
 performance. On non-Wayland GTK backends, recognized software renderers, or
 an ordinary initialization error, the test falls back to the old render path;
-it cannot recover from a native driver crash. The variable has no effect in
-Rusty's main window: the experiment is restricted to this separate test.
+it cannot recover from a native driver crash. The variable also enables the
+native path in the explicitly opted-in Shorts prototype described above; it
+does not affect the older general in-window player or external MPV.
 
 Choose either a local video file (preferably longer than 20 seconds) or a
 YouTube video, then choose which player runs first. The test plays the same

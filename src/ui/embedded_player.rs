@@ -46,7 +46,7 @@ fn software_gl_renderer(name: &str) -> bool {
     ["llvmpipe", "softpipe", "swrast", "software rasterizer", "swiftshader"].iter().any(|part| name.contains(part))
 }
 
-fn native_display_for_test(display: &gtk4::gdk::Display) -> Result<std::ptr::NonNull<c_void>, &'static str> {
+fn native_display_for_experiment(display: &gtk4::gdk::Display) -> Result<std::ptr::NonNull<c_void>, &'static str> {
     let native = wayland_display(display)?;
     // SAFETY: GLArea's context is current and GL_RENDERER is a NUL-terminated
     // GL-owned string, valid for the duration of this call.
@@ -90,10 +90,14 @@ pub struct EmbeddedPlayer {
 
 impl EmbeddedPlayer {
     pub fn new(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>) -> Result<Rc<Self>, String> {
-        Self::new_with_audio(hwdec, events, cfg!(test), false)
+        Self::new_with_audio(hwdec, events, cfg!(test), false, false)
     }
 
-    pub(crate) fn new_with_audio(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>, null_audio: bool, allow_native_experiment: bool) -> Result<Rc<Self>, String> {
+    pub fn new_shorts(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>) -> Result<Rc<Self>, String> {
+        Self::new_with_audio(hwdec, events, cfg!(test), true, true)
+    }
+
+    pub(crate) fn new_with_audio(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>, null_audio: bool, allow_native_experiment: bool, portrait: bool) -> Result<Rc<Self>, String> {
         let builder = Engine::video()
             .property("config", "no")
             .property("ytdl", "no")
@@ -112,7 +116,7 @@ impl EmbeddedPlayer {
         root.set_valign(Align::Start);
         root.set_margin_top(12);
         root.set_margin_end(12);
-        root.set_width_request(480);
+        root.set_width_request(if portrait { 216 } else { 480 });
         root.add_css_class("yr-embedded-player");
         root.set_visible(false);
         let header = GtkBox::new(Orientation::Horizontal, 8);
@@ -147,7 +151,7 @@ impl EmbeddedPlayer {
         header.append(&close);
         root.append(&header);
         let area = GLArea::new();
-        area.set_size_request(480, 270);
+        if portrait { area.set_size_request(216, 384); } else { area.set_size_request(480, 270); }
         area.set_hexpand(true);
         area.set_auto_render(false);
         root.append(&area);
@@ -172,7 +176,7 @@ impl EmbeddedPlayer {
                 }
                 let requested = allow_native_experiment && std::env::var_os("YOUTUBE_RUSTY_WAYLAND_DISPLAY").as_deref() == Some(std::ffi::OsStr::new("1"));
                 let native = if requested {
-                    match native_display_for_test(&display) {
+                    match native_display_for_experiment(&display) {
                         Ok(display) => Some(display),
                         Err(reason) => { native_display_status.set(reason); None }
                     }
@@ -353,4 +357,55 @@ mod tests {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(audio_path);
     }
+    #[test]
+    #[ignore = "requires Xvfb, GL, ffmpeg and libmpv"]
+    fn shorts_players_can_replace_and_teardown_without_stale_eof() {
+        gtk4::init().unwrap();
+        let path = std::env::temp_dir().join(format!("rusty-shorts-{}.mkv", std::process::id()));
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=90x160:r=10:d=5", "-c:v", "mpeg4"])
+            .arg(&path).status().unwrap().success());
+        let stream = ResolvedPlayback { primary_url: path.to_string_lossy().into_owned(), audio_url: None,
+            user_agent: "test".into(), referer: String::new(), is_audio_only: false,
+            duration_secs: Some(5), title: "local short".into(), ytdl_json: None };
+        let window = gtk4::Window::new();
+        window.set_default_size(500, 600);
+        let overlay = gtk4::Overlay::new();
+        window.set_child(Some(&overlay));
+        window.present();
+        let context = glib::MainContext::default();
+        for item in 0..2 {
+            let (tx, rx) = async_channel::unbounded();
+            let player = EmbeddedPlayer::new_shorts(false, tx).unwrap();
+            assert_eq!(player.root.width_request(), 216);
+            overlay.add_overlay(&player.root);
+            player.root.set_visible(true);
+            player.load(&stream).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let (mut loaded, mut ended) = (false, false);
+            while Instant::now() < deadline && !(loaded && player.rendered_frames.get() > 0 && (item == 0 || ended)) {
+                while context.pending() { context.iteration(false); }
+                while let Ok(event) = rx.try_recv() {
+                    match event {
+                        EmbeddedEvent::Loaded => loaded = true,
+                        EmbeddedEvent::Ended => ended = true,
+                        EmbeddedEvent::Error(error) => panic!("short playback: {error}"),
+                        _ => {}
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(loaded && player.rendered_frames.get() > 0);
+            if item == 0 { assert!(!ended, "manual replacement before EOF"); }
+            else { assert!(ended, "natural EOF must be delivered"); }
+            player.stop();
+            overlay.remove_overlay(&player.root);
+            while context.pending() { context.iteration(false); }
+            assert!(player.engine.attached_render().is_none(), "old GL context must detach before replacement");
+        }
+        window.close();
+        while context.pending() { context.iteration(false); }
+        let _ = std::fs::remove_file(path);
+    }
+
 }
