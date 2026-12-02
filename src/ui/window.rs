@@ -165,6 +165,8 @@ pub struct MainWindow {
     shorts_external_fallback: Cell<bool>,
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     shorts_waiting_for_page: Cell<bool>,
+    #[cfg(all(test, feature = "embedded-player", target_os = "linux"))]
+    embedded_test_stream: RefCell<Option<crate::player::mpv::ResolvedPlayback>>,
     pub mpv_session: RefCell<Option<Arc<MpvSession>>>,
     mpv_player_cmd: RefCell<String>,
     mpv_became_active: Cell<bool>,
@@ -779,6 +781,8 @@ impl MainWindow {
             shorts_external_fallback: Cell::new(false),
             #[cfg(all(feature = "embedded-player", target_os = "linux"))]
             shorts_waiting_for_page: Cell::new(false),
+            #[cfg(all(test, feature = "embedded-player", target_os = "linux"))]
+            embedded_test_stream: RefCell::new(None),
             mpv_session: RefCell::new(None),
             mpv_player_cmd: RefCell::new(initial_settings.external_player.clone()),
             mpv_became_active: Cell::new(false),
@@ -845,18 +849,18 @@ impl MainWindow {
         this.setup_playlist_popovers();
         this.setup_events(&clear_hist_btn);
         this.defocus_search_bar();
-        this.load_trending();
-
-        // Warm YouTube session visitor_data shortly after window paint (MPV spawns lazily on first play)
-        let weak_warm = Rc::downgrade(&this);
-        glib::timeout_add_local_once(Duration::from_millis(450), move || {
-            if let Some(w) = weak_warm.upgrade() {
-                let eng = w.engine.clone();
-                w.runtime.spawn(async move {
-                    eng.warm_startup().await;
-                });
-            }
-        });
+        // The isolated local UI test must never access the network.
+        let skip_network = cfg!(test) && std::env::var_os("YR_SHORTS_LOCAL_UI_TEST").is_some();
+        if !skip_network {
+            this.load_trending();
+            let weak_warm = Rc::downgrade(&this);
+            glib::timeout_add_local_once(Duration::from_millis(450), move || {
+                if let Some(w) = weak_warm.upgrade() {
+                    let eng = w.engine.clone();
+                    w.runtime.spawn(async move { eng.warm_startup().await; });
+                }
+            });
+        }
 
         this
     }
@@ -3657,8 +3661,15 @@ impl MainWindow {
         let engine = self.engine.clone();
         let quality = self.playback_quality.get();
         let (sender, receiver) = async_channel::bounded(1);
+        #[cfg(test)]
+        let fixture = self.embedded_test_stream.borrow().clone();
+        #[cfg(not(test))]
+        let fixture: Option<crate::player::mpv::ResolvedPlayback> = None;
         self.runtime.spawn(async move {
-            let result = engine.resolve_playback_for_mpv(&video.id, quality, None, 0).await;
+            let result = match fixture {
+                Some(stream) => Ok(stream),
+                None => engine.resolve_playback_for_mpv(&video.id, quality, None, 0).await,
+            };
             let _ = sender.send(result).await;
         });
         let weak = Rc::downgrade(self);
@@ -3704,13 +3715,15 @@ impl MainWindow {
         if let Some(cur) = all.get(cur_idx) {
             self.mpv_duration.set(cur.duration_seconds.unwrap_or(0) as f64);
             if self.settings_store.load().save_history { self.history_store.add(cur.clone()); }
-            let eng = self.engine.clone();
-            let cur_id = cur.id.clone();
-            let prefetch = crate::diagnostics::Span::child("mpv_current_prefetch", handoff_id);
-            self.runtime.spawn(async move {
-                let ok = eng.prefetch_video_pool(&cur_id, quality, prefetch.id()).await;
-                prefetch.finish(if ok { "ok" } else { "error_or_empty" });
-            });
+            if !(cfg!(test) && std::env::var_os("YR_SHORTS_LOCAL_UI_TEST").is_some()) {
+                let eng = self.engine.clone();
+                let cur_id = cur.id.clone();
+                let prefetch = crate::diagnostics::Span::child("mpv_current_prefetch", handoff_id);
+                self.runtime.spawn(async move {
+                    let ok = eng.prefetch_video_pool(&cur_id, quality, prefetch.id()).await;
+                    prefetch.finish(if ok { "ok" } else { "error_or_empty" });
+                });
+            }
         }
         self.player_card.set_playing(true);
         self.player_card.set_loading(true);
@@ -3721,6 +3734,8 @@ impl MainWindow {
     }
 
     fn prefetch_next_track_pool(&self) {
+        #[cfg(all(test, feature = "embedded-player", target_os = "linux"))]
+        if self.embedded_test_stream.borrow().is_some() { return; }
         let next_idx = self.player_card.current_idx() + 1;
         if let Some(next_item) = self.player_card.item_at(next_idx) {
             let engine = self.engine.clone();
@@ -6565,5 +6580,90 @@ fn update_filter_item(btn: &Button, label: &str, selected: bool) {
             lbl.set_halign(Align::Start);
             lbl.set_xalign(0.0);
         }
+    }
+}
+
+#[cfg(all(test, feature = "embedded-player", target_os = "linux"))]
+mod shorts_ui_tests {
+    use super::*;
+    use crate::player::mpv::ResolvedPlayback;
+    use std::time::Instant;
+
+    fn item(id: &str, is_short: bool) -> VideoSummary {
+        VideoSummary {
+            id: id.into(), title: id.into(), channel_id: String::new(), channel_name: String::new(),
+            channel_avatar_url: String::new(), duration_seconds: Some(2), duration_text: String::new(),
+            view_count_text: String::new(), view_count: None, published_text: String::new(),
+            published_unix: None, is_short, thumbnail_url: String::new(), description_snippet: String::new(),
+            collaborators: Vec::new(),
+        }
+    }
+
+    fn wait_until(timeout: Duration, condition: impl Fn() -> bool) {
+        let ctx = glib::MainContext::default();
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline && !condition() {
+            for _ in 0..100 { if !ctx.pending() { break; } ctx.iteration(false); }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(condition(), "timed out waiting for Shorts UI state");
+    }
+
+    #[test]
+    #[ignore = "requires Xvfb, GL, ffmpeg and libmpv"]
+    fn shorts_main_window_auto_advance_and_wait_for_page() {
+        let tmp = std::env::temp_dir().join(format!("rusty-shorts-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", tmp.join("config"));
+        std::env::set_var("XDG_CACHE_HOME", tmp.join("cache"));
+        std::env::set_var("XDG_DATA_HOME", tmp.join("data"));
+        std::env::set_var("YR_SHORTS_LOCAL_UI_TEST", "1");
+        std::env::set_var("YOUTUBE_RUSTY_SHORTS_PLAYER", "1");
+        std::env::remove_var("YOUTUBE_RUSTY_WAYLAND_DISPLAY");
+        adw::init().unwrap();
+        let video = tmp.join("fixture.mkv");
+        assert!(std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=blue:s=90x160:r=10:d=2", "-c:v", "mpeg4"])
+            .arg(&video).status().unwrap().success());
+        let app = adw::Application::builder().application_id("com.example.RustyShortsTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(None::<&gio::Cancellable>).unwrap();
+        let w = MainWindow::new(&app);
+        *w.embedded_test_stream.borrow_mut() = Some(ResolvedPlayback {
+            primary_url: video.to_string_lossy().into_owned(), audio_url: None, user_agent: "test".into(),
+            referer: String::new(), is_audio_only: false, duration_secs: Some(2), title: "local".into(), ytdl_json: None,
+        });
+        w.present();
+        w.play_queue_from(vec![item("one", true), item("two", true)], 0, Quality::P360, true);
+        let first_seq = w.playback_seq.get();
+        wait_until(Duration::from_secs(20), || w.player_card.current_idx() == 1);
+        assert!(w.playback_seq.get() != first_seq, "EOF must start a new item");
+        assert!(w.embedded_player.borrow().as_ref().unwrap().root.is_visible());
+        assert!(w.mpv_session.borrow().is_none());
+        let second_seq = w.playback_seq.get();
+        wait_until(Duration::from_secs(20), || w.mpv_pos.get() > 0.5);
+        // A stale EOF from the first engine must not skip or restart item two.
+        assert_eq!(w.playback_seq.get(), second_seq);
+        assert_eq!(w.player_card.current_idx(), 1);
+
+        // Simulate a continuation fetch still running when the only item ends.
+        w.play_queue_from(vec![item("page-one", true)], 0, Quality::P360, true);
+        w.queue_cont_fetching.set(true);
+        wait_until(Duration::from_secs(20), || w.shorts_waiting_for_page.get());
+        w.player_card.append_items(vec![item("page-two", true)]);
+        w.queue_cont_fetching.set(false);
+        w.shorts_eof();
+        assert_eq!(w.player_card.current_idx(), 1, "a late page should resume playback");
+        assert!(!w.shorts_waiting_for_page.get());
+        w.player_card.close_btn.emit_clicked();
+        assert!(w.player_card.is_empty());
+        assert!(!w.embedded_player.borrow().as_ref().unwrap().root.is_visible());
+        w.player_card.set_queue(vec![item("long", false)], 0, false);
+        assert!(!w.use_embedded_player(), "normal videos must stay external");
+        w.window.close();
+        let ctx = glib::MainContext::default();
+        while ctx.pending() { ctx.iteration(false); }
+        drop(w);
+        let _ = std::fs::remove_dir_all(tmp);
     }
 }
