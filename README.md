@@ -65,8 +65,8 @@ It uses Rusty's configured default/per-video quality and hardware-decoding switc
 It does not load the user's mpv config or scripts. GL/EGL and libmpv development
 libraries are needed at build time; libmpv and a working OpenGL setup are needed
 at runtime. Hardware decoding and efficient GPU interop are not guaranteed: in
-particular this prototype does not yet pass the native Wayland display to libmpv,
-so Intel systems may use a copy-back or software path. If initialization fails,
+particular the default prototype does not pass the native Wayland display to
+libmpv, so Intel systems may use a copy-back or software path. If initialization fails,
 restart without the opt-in variable to return to the regular player. This does
 not change or delete settings, playlists, history or saved videos.
 
@@ -78,6 +78,24 @@ Rusty or MPV playback and start the **separate test**, not the regular app:
 ```fish
 cargo run --release --features embedded-player -- --player-test
 ```
+
+To **experiment** with passing GTK's native Wayland display to libmpv in
+this test only, use this instead (Fish syntax):
+
+```fish
+env YOUTUBE_RUSTY_WAYLAND_DISPLAY=1 cargo run --release --features embedded-player -- --player-test
+```
+
+This is unproven and may be unstable with some drivers or virtual machines;
+a driver crash cannot be caught by Rusty. Close other work first. If it causes
+trouble, omit the variable and restart. It doesn't change saved data or the
+normal external player. The summary reports `wayland_display=attached` if the
+parameter was accepted, `disabled` if not requested, or a fallback reason
+such as `not_wayland` or `attach_failed_fallback`. Acceptance does **not** prove
+hardware decoding, zero-copy, or improved performance. On non-Wayland GTK
+backends or an ordinary initialization error, the test falls back to the old
+render path; it cannot recover from a native driver crash. The same variable
+can be combined with `YOUTUBE_RUSTY_EMBEDDED_PLAYER=1` to try it in the prototype.
 
 Choose either a local video file (preferably longer than 20 seconds) or a
 YouTube video, then choose which player runs first. The test plays the same

@@ -1417,8 +1417,6 @@ dependencies = [
 [[package]]
 name = "mpv-engine"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab8b31b8a3e9c33ea806dca00998d9be4d31c574e06df71fb90a3e5e23db5ebb"
 dependencies = [
  "libc",
  "parking_lot",
@@ -1970,8 +1968,6 @@ dependencies = [
 [[package]]
 name = "rsmpv"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c43d845c72fe35aba06906f130c10e96665295b7fc948b8246c851c6f5811fec"
 dependencies = [
  "rsmpv-sys",
 ]

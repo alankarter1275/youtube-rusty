@@ -26,3 +26,8 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Temporary upstream wrapper patches: see vendor/README.md.
+[patch.crates-io]
+mpv-engine = { path = "vendor/mpv-engine" }
+rsmpv = { path = "vendor/rsmpv" }

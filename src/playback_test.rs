@@ -137,6 +137,7 @@ struct Report {
     load_ms: Option<u64>, measured_ms: u64,
     width: Option<u64>, height: Option<u64>, codec: String, hwdec: String,
     decoder_drop: Option<u64>, render_drop: Option<u64>,
+    native_display: &'static str,
     host: Aggregate, child: Option<Aggregate>,
 }
 impl Report {
@@ -144,6 +145,7 @@ impl Report {
         println!("mode={name} status={} load_ms={} measured_ms={} resolution={}x{} codec={} hwdec_current={} decoder_drops_delta={} vo_drops_delta={}",
             self.status, fmt_num(self.load_ms), self.measured_ms, fmt_num(self.width), fmt_num(self.height),
             self.codec, self.hwdec, fmt_num(self.decoder_drop), fmt_num(self.render_drop));
+        if name == "embedded" { println!("mode=embedded wayland_display={}", self.native_display); }
         println!("mode={name} process=test_host cpu_one_core_pct={} rss_mean_kib={} pss_mean_kib={} rss_samples={} pss_samples={}",
             fmt_cpu(self.host.cpu()), fmt_num(self.host.rss()), fmt_num(self.host.pss()), self.host.rss_count, self.host.pss_count);
         if let Some(child) = &self.child {
@@ -228,6 +230,7 @@ fn embedded(stream: &ResolvedPlayback, seconds: u64, null_audio: bool) -> Result
         report.render_drop = delta(start_vo_drop, player.test_property_i64("vo-drop-frame-count"));
         if report.width.unwrap_or(0) == 0 || report.height.unwrap_or(0) == 0 { report.status = "no_video_confirmed"; }
     }
+    report.native_display = player.test_native_display_status();
     player.stop();
     window.close();
     context_drain();

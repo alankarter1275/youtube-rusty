@@ -78,6 +78,7 @@ jobs:
               ("Embedded player GL playback", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--locked", "--features", "embedded-player", "embedded_player_renders_and_tears_down_local_video", "--", "--ignored", "--nocapture"]),
               ("Build playback comparison", ["cargo", "build", "-q", "--locked", "--features", "embedded-player"]),
               ("Playback comparison local integration", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "python3", "tests/playback_comparison.py"]),
+              ("Wayland opt-in X11 fallback", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "YOUTUBE_RUSTY_WAYLAND_DISPLAY=1", "YR_TEST_EXPECT_DISPLAY=not_wayland", "python3", "tests/playback_comparison.py"]),
           ]
 
           for label, cmd in steps:

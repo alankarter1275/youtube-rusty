@@ -13,6 +13,8 @@ with tempfile.TemporaryDirectory(prefix="rusty-private-ci-") as tmp:
     env = os.environ.copy()
     env["YR_PLAYER_TEST_SECONDS"] = "2"
     env["YR_PLAYER_TEST_AO_NULL"] = "1"
+    env["YOUTUBE_RUSTY_WAYLAND_DISPLAY"] = os.environ.get("YOUTUBE_RUSTY_WAYLAND_DISPLAY", "0")
+    expected_display = os.environ.get("YR_TEST_EXPECT_DISPLAY", "disabled")
     for order in ("1", "2"):
         proc = subprocess.run(
             ["target/debug/youtube-rusty", "--player-test"],
@@ -24,6 +26,7 @@ with tempfile.TemporaryDirectory(prefix="rusty-private-ci-") as tmp:
         assert "=== RUSTY PLAYER TEST END ===" in proc.stdout
         summary = proc.stdout.split("=== RUSTY PLAYER TEST BEGIN ===", 1)[1].split("=== RUSTY PLAYER TEST END ===", 1)[0]
         assert str(video) not in summary and "private" not in summary
+        assert f"mode=embedded wayland_display={expected_display}" in summary, summary
         assert "mode=embedded status=ok" in summary, summary
         assert "mode=external status=ok" in summary, summary
         assert "resolution=160x90" in summary, summary

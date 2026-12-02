@@ -1,0 +1,15 @@
+# Private, limited build of upstream rsmpv 0.2.1; see ../README.md.
+[package]
+name = "rsmpv"
+version = "0.2.1"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+render = ["rsmpv-sys/render"]
+stream-cb = ["rsmpv-sys/stream-cb"]
+
+[dependencies]
+rsmpv-sys = { version = "0.1.1", default-features = false }

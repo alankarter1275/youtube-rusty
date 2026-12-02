@@ -1,0 +1,14 @@
+# Private, limited build of upstream mpv-engine 0.2.1; see ../README.md.
+[package]
+name = "mpv-engine"
+version = "0.2.1"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+libc = "0.2"
+rsmpv = { version = "0.2.1", features = ["render"] }
+parking_lot = "0.12"
+thiserror = "2"
+tracing = "0.1"

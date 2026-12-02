@@ -4,6 +4,8 @@ use gtk4::prelude::*;
 use gtk4::{glib, Align, Box as GtkBox, Button, GLArea, Label, Orientation};
 use mpv_engine::{EndReason, Engine, GlRenderOptions, PlaybackEvent, PropertyFormat, PropertyValue};
 use std::ffi::{c_char, c_void, CString};
+use std::cell::Cell;
+use glib::object::ObjectType;
 use std::ptr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,6 +19,32 @@ extern "C" {
 extern "C" {
     fn glXGetProcAddressARB(name: *const u8) -> *mut c_void;
     fn glGetIntegerv(name: u32, value: *mut i32);
+}
+
+// Resolve the Wayland-only GTK symbol dynamically so GTK builds without the
+// Wayland backend and X11 sessions continue to work without a hard dependency.
+#[link(name = "dl")]
+extern "C" { fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void; }
+
+fn wayland_display(display: &gtk4::gdk::Display) -> Result<std::ptr::NonNull<c_void>, &'static str> {
+    if display.type_().name() != "GdkWaylandDisplay" { return Err("not_wayland"); }
+    // SAFETY: the runtime type check above proves the GDK display is a
+    // Wayland display; dlsym is checked before calling the GTK C function.
+    unsafe {
+        let symbol = dlsym(ptr::null_mut(), b"gdk_wayland_display_get_wl_display\0".as_ptr().cast());
+        if symbol.is_null() { return Err("symbol_unavailable"); }
+        let get_display: unsafe extern "C" fn(*mut gtk4::gdk::ffi::GdkDisplay) -> *mut c_void = std::mem::transmute(symbol);
+        std::ptr::NonNull::new(get_display(display.as_ptr())).ok_or("display_unavailable")
+    }
+}
+
+fn gl_proc_address(name: &str) -> *mut c_void {
+    let Ok(name) = CString::new(name) else { return ptr::null_mut() };
+    unsafe {
+        let egl = !eglGetCurrentContext().is_null();
+        let first = if egl { eglGetProcAddress(name.as_ptr()) } else { glXGetProcAddressARB(name.as_ptr().cast()) };
+        if !first.is_null() { first } else if egl { glXGetProcAddressARB(name.as_ptr().cast()) } else { eglGetProcAddress(name.as_ptr()) }
+    }
 }
 
 #[derive(Debug)]
@@ -34,6 +62,7 @@ pub struct EmbeddedPlayer {
     pub close: Button,
     status: Label,
     engine: Arc<Engine>,
+    native_display_status: Rc<Cell<&'static str>>,
     #[cfg(test)]
     rendered_frames: Rc<std::cell::Cell<u64>>,
 }
@@ -103,32 +132,54 @@ impl EmbeddedPlayer {
         root.append(&area);
 
         // Bounded notifications coalesce frames and never touch GTK from mpv threads.
+        let native_display_status = Rc::new(Cell::new("not_attempted"));
         let (frames_tx, frames_rx) = async_channel::bounded::<()>(1);
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
         engine.set_wakeup_callback(move || { let _ = wake_tx.try_send(()); });
         {
             let engine = engine.clone();
             let events = events.clone();
+            let native_display_status = native_display_status.clone();
+            // A strong GDK display reference is held by the signal closure for
+            // at least as long as the GLArea and its render context exist.
+            let display = area.display();
             area.connect_realize(move |area| {
                 area.make_current();
                 if let Some(err) = area.error() {
                     let _ = events.try_send(EmbeddedEvent::Error(format!("OpenGL unavailable: {err}")));
                     return;
                 }
-                let frames = frames_tx.clone();
-                // SAFETY: GTK has made this GLArea's context current; the same
-                // context is used for rendering and is current again at teardown.
-                let result = unsafe { engine.attach_gl_render(Box::new(|name| {
-                    let Ok(name) = CString::new(name) else { return ptr::null_mut() };
-                    let egl = !eglGetCurrentContext().is_null();
-                    let first = if egl { eglGetProcAddress(name.as_ptr()) } else { glXGetProcAddressARB(name.as_ptr().cast()) };
-                    if !first.is_null() { first } else if egl { glXGetProcAddressARB(name.as_ptr().cast()) } else { eglGetProcAddress(name.as_ptr()) }
-                }), GlRenderOptions::default(), move || { let _ = frames.try_send(()); }) };
+                let requested = std::env::var_os("YOUTUBE_RUSTY_WAYLAND_DISPLAY").as_deref() == Some(std::ffi::OsStr::new("1"));
+                let native = if requested {
+                    match wayland_display(&display) {
+                        Ok(display) => Some(display),
+                        Err(reason) => { native_display_status.set(reason); None }
+                    }
+                } else { native_display_status.set("disabled"); None };
+                let attach = |native: Option<std::ptr::NonNull<c_void>>| {
+                    let frames = frames_tx.clone();
+                    let options = GlRenderOptions::default();
+                    // SAFETY: `display` is held strongly until after unrealize
+                    // detaches mpv; GTK's display belongs to this GLArea.
+                    let options = if let Some(native) = native { unsafe { options.wayland_display(native) } } else { options };
+                    // SAFETY: GTK made this GLArea's context current; render
+                    // and teardown use the same context on the GTK thread.
+                    unsafe { engine.attach_gl_render(Box::new(gl_proc_address), options, move || { let _ = frames.try_send(()); }) }
+                };
+                let mut result = attach(native);
+                if native.is_some() {
+                    if result.is_ok() { native_display_status.set("attached"); }
+                    else {
+                        native_display_status.set("attach_failed_fallback");
+                        result = attach(None);
+                    }
+                }
                 if let Err(err) = result {
                     let _ = events.try_send(EmbeddedEvent::Error(format!("Could not initialize video rendering: {err}")));
                 }
             });
         }
+
         #[cfg(test)]
         let rendered_frames = Rc::new(std::cell::Cell::new(0u64));
         {
@@ -187,11 +238,12 @@ impl EmbeddedPlayer {
                 }
             }
         });
-        Ok(Rc::new(Self { root, close, status, engine,
+        Ok(Rc::new(Self { root, close, status, engine, native_display_status,
             #[cfg(test)] rendered_frames,
         }))
     }
 
+    pub(crate) fn test_native_display_status(&self) -> &'static str { self.native_display_status.get() }
     pub(crate) fn test_property_string(&self, name: &str) -> Option<String> {
         self.engine.get_property::<String>(name).ok()
     }
