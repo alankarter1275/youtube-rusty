@@ -85,6 +85,7 @@ Shorts loop until you scroll down/up over the video (or swipe up/down on a
 touchscreen); click or tap the video to pause or resume. While paused, drag the
 progress bar at the bottom to seek. The close button appears on hover; with
 video focused, Space pauses, Up/Down change Shorts, and Escape closes the panel.
+Short, one-shot transitions follow GTK's system animation preference.
 Selecting a normal video stops the Short and opens external MPV. If an
 ordinary video is added to a Shorts queue, the queue switches to external MPV
 rather than guessing its type. The prototype falls back to external MPV after

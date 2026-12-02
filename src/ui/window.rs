@@ -641,7 +641,7 @@ impl MainWindow {
             nav_view.set_hexpand(true);
             nav_view.set_vexpand(true);
             content.append(&nav_view);
-            content.append(&shorts_view.root);
+            content.append(&shorts_view.revealer);
             content
         };
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
@@ -3710,6 +3710,7 @@ impl MainWindow {
         let full = active && self.is_compact.get();
         self.nav_view.set_visible(!full);
         self.shorts_view.root.set_hexpand(full);
+        self.shorts_view.revealer.set_hexpand(full);
         self.shorts_view.root.set_width_request(if full { -1 } else { 360 });
         self.update_flow_columns();
         let (grid, shorts) = self.effective_flow_columns();
@@ -3718,6 +3719,7 @@ impl MainWindow {
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     fn show_browsing_content(&self) {
+        self.shorts_view.revealer.set_reveal_child(false);
         self.shorts_view.root.set_visible(false);
         self.nav_view.set_visible(true);
         self.queue_overlay_host.set_visible(true);
@@ -3738,6 +3740,7 @@ impl MainWindow {
         self.shorts_view.set_status("Preparing video…");
         self.queue_overlay_host.set_visible(false);
         self.shorts_view.root.set_visible(true);
+        self.shorts_view.revealer.set_reveal_child(true);
         self.update_shorts_layout();
         self.update_back_button_visibility();
     }
@@ -3831,7 +3834,7 @@ impl MainWindow {
                 match event {
                     EmbeddedEvent::Loaded => {
                         w.player_card.set_loading(false);
-                        if shorts { w.shorts_view.set_status("Playing"); }
+                        if shorts { w.shorts_view.set_status("Playing"); w.shorts_view.video_loaded(); }
                         else if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_status("In-window player · experimental"); }
                     }
                     EmbeddedEvent::Position(pos) => {
@@ -6950,6 +6953,24 @@ mod shorts_ui_tests {
         assert!(w.queue_overlay_host.is_visible());
         assert!(w.player_card.is_empty());
         assert!(w.embedded_player.borrow().is_none());
+
+        // GTK's animation preference must skip both the panel and transient
+        // fades without changing playback, seek visibility or cleanup.
+        let settings = gtk4::Settings::default().unwrap();
+        let animations_before = settings.property::<bool>("gtk-enable-animations");
+        settings.set_property("gtk-enable-animations", false);
+        w.play_queue_from(vec![item("reduced-motion", true)], 0, Quality::P360, true);
+        wait_until(Duration::from_secs(20), || w.mpv_pos.get() > 0.2);
+        assert!(w.shorts_view.revealer.is_child_revealed());
+        assert!((w.shorts_view.video_slot.opacity() - 1.0).abs() < 0.01);
+        w.player_card.play_pause_btn.emit_clicked();
+        wait_until(Duration::from_secs(10), || w.shorts_view.progress.is_visible());
+        assert!((w.shorts_view.progress.opacity() - 1.0).abs() < 0.01);
+        w.shorts_view.close.emit_clicked();
+        assert!(!w.shorts_view.revealer.reveals_child());
+        assert!(w.embedded_player.borrow().is_none());
+        settings.set_property("gtk-enable-animations", animations_before);
+
         w.player_card.set_queue(vec![item("long", false)], 0, false);
         assert!(!w.use_embedded_player(), "normal videos must stay external");
         w.window.close();

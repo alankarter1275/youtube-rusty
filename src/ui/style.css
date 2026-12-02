@@ -680,6 +680,7 @@ scrolledwindow:focus {
 .yr-shorts-overlay-channel { color: white; font-weight: bold; font-size: 13px; }
 .yr-shorts-overlay-title { color: white; font-size: 13px; }
 .yr-shorts-overlay-status { color: white; background: alpha(black, 0.7); border-radius: 12px; padding: 7px 12px; }
+.yr-shorts-feedback { color: white; background: alpha(black, 0.55); border-radius: 999px; padding: 16px; }
 .yr-shorts-close { min-width: 32px; min-height: 32px; padding: 0; border-radius: 999px; color: white; background: alpha(black, 0.65); box-shadow: none; }
 .yr-shorts-close:hover { background: alpha(black, 0.85); }
 .yr-shorts-seek { padding: 0 2px 0; }

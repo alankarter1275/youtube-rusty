@@ -1,12 +1,36 @@
 //! Docked, gesture-driven presentation for the opt-in Shorts player.
 use crate::backend::models::VideoSummary;
 use gtk4::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, EventControllerMotion, GestureClick, Label, Orientation, Overlay, Scale};
-use std::cell::Cell;
+use libadwaita as adw;
+use adw::prelude::*;
+use gtk4::{Align, Box as GtkBox, Button, EventControllerMotion, GestureClick, Image, Label, Orientation, Overlay, Revealer, Scale};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+// Animations are short-lived, use weak widget references and are replaced on
+// interruption. libadwaita automatically skips them when GTK animations are off.
+type AnimationSlot = Rc<RefCell<Option<adw::TimedAnimation>>>;
+
+fn stop_animation(slot: &AnimationSlot) {
+    if let Some(animation) = slot.borrow_mut().take() { animation.pause(); }
+}
+
+fn fade_to(widget: &impl IsA<gtk4::Widget>, to: f64, duration: u32, slot: &AnimationSlot) {
+    stop_animation(slot);
+    let widget = widget.as_ref();
+    let weak = widget.downgrade();
+    let target = adw::CallbackAnimationTarget::new(move |value| {
+        if let Some(widget) = weak.upgrade() { widget.set_opacity(value); }
+    });
+    let animation = adw::TimedAnimation::new(widget, widget.opacity(), to, duration, target);
+    animation.set_easing(adw::Easing::EaseOutCubic);
+    *slot.borrow_mut() = Some(animation.clone());
+    animation.play();
+}
 
 pub struct ShortsView {
     pub root: GtkBox,
+    pub revealer: Revealer,
     pub video_slot: GtkBox,
     pub video_overlay: Overlay,
     pub close: Button,
@@ -16,6 +40,11 @@ pub struct ShortsView {
     title: Label,
     channel: Label,
     status: Label,
+    feedback: Image,
+    playing: Cell<bool>,
+    video_animation: AnimationSlot,
+    feedback_animation: AnimationSlot,
+    progress_animation: AnimationSlot,
 }
 
 impl ShortsView {
@@ -25,6 +54,12 @@ impl ShortsView {
         root.set_hexpand(false);
         root.set_vexpand(true);
         root.set_visible(false);
+        let revealer = Revealer::new();
+        revealer.set_transition_type(gtk4::RevealerTransitionType::SlideLeft);
+        revealer.set_transition_duration(240);
+        revealer.set_vexpand(true);
+        revealer.set_reveal_child(false);
+        revealer.set_child(Some(&root));
 
         let frame = gtk4::AspectFrame::new(0.5, 0.5, 9.0 / 16.0, false);
         frame.set_hexpand(true);
@@ -68,6 +103,16 @@ impl ShortsView {
         status.set_visible(false);
         video_overlay.add_overlay(&status);
 
+        // A brief, non-interactive confirmation, not a persistent control.
+        let feedback = Image::from_icon_name("media-playback-pause-symbolic");
+        feedback.set_pixel_size(28);
+        feedback.add_css_class("yr-shorts-feedback");
+        feedback.set_halign(Align::Center);
+        feedback.set_valign(Align::Center);
+        feedback.set_can_target(false);
+        feedback.set_opacity(0.0);
+        video_overlay.add_overlay(&feedback);
+
         let progress = Scale::with_range(Orientation::Horizontal, 0.0, 1.0, 0.001);
         progress.add_css_class("yr-shorts-seek");
         progress.set_draw_value(false);
@@ -103,24 +148,31 @@ impl ShortsView {
         close.set_margin_end(10);
         close.set_opacity(0.0);
         video_overlay.add_overlay(&close);
+        let close_animation: AnimationSlot = Rc::new(RefCell::new(None));
         let motion = EventControllerMotion::new();
         let hovered = Rc::new(Cell::new(false));
         {
             let close = close.clone();
             let hovered = hovered.clone();
-            motion.connect_enter(move |_, _, _| { hovered.set(true); close.set_opacity(1.0); });
+            let animation = close_animation.clone();
+            motion.connect_enter(move |_, _, _| { hovered.set(true); fade_to(&close, 1.0, 140, &animation); });
         }
         {
             let close = close.clone();
             let hovered = hovered.clone();
-            motion.connect_leave(move |_| { hovered.set(false); if !close.has_focus() { close.set_opacity(0.0); } });
+            let animation = close_animation.clone();
+            motion.connect_leave(move |_| { hovered.set(false); if !close.has_focus() { fade_to(&close, 0.0, 140, &animation); } });
         }
         video_overlay.add_controller(motion);
-        close.connect_has_focus_notify(move |button| { button.set_opacity(if button.has_focus() || hovered.get() { 1.0 } else { 0.0 }); });
+        close.connect_has_focus_notify(move |button| {
+            fade_to(button, if button.has_focus() || hovered.get() { 1.0 } else { 0.0 }, 140, &close_animation);
+        });
 
         frame.set_child(Some(&video_overlay));
         root.append(&frame);
-        Self { root, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, status }
+        Self { root, revealer, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, status, feedback,
+            playing: Cell::new(true), video_animation: Rc::new(RefCell::new(None)),
+            feedback_animation: Rc::new(RefCell::new(None)), progress_animation: Rc::new(RefCell::new(None)) }
     }
 
     pub fn set_item(&self, video: &VideoSummary, _index: usize, _count: usize) {
@@ -129,6 +181,12 @@ impl ShortsView {
         self.duration.set(video.duration_seconds.unwrap_or(0) as f64);
         self.scrubbing.set(false);
         self.progress.set_value(0.0);
+        self.playing.set(true);
+        stop_animation(&self.feedback_animation);
+        self.feedback.set_opacity(0.0);
+        stop_animation(&self.video_animation);
+        // Fade in only when this Short has loaded, never on every frame.
+        self.video_slot.set_opacity(0.72);
         self.set_playing(true);
     }
     pub fn set_status(&self, text: &str) {
@@ -136,9 +194,27 @@ impl ShortsView {
         self.status.set_text(text);
         self.status.set_visible(show);
     }
+    pub fn video_loaded(&self) {
+        fade_to(&self.video_slot, 1.0, 220, &self.video_animation);
+    }
     pub fn set_playing(&self, playing: bool) {
-        self.progress.set_visible(!playing);
+        let changed = self.playing.replace(playing) != playing;
+        if playing {
+            stop_animation(&self.progress_animation);
+            self.progress.set_visible(false);
+            self.progress.set_opacity(1.0);
+        } else if !self.progress.is_visible() {
+            self.progress.set_opacity(0.0);
+            self.progress.set_visible(true);
+            fade_to(&self.progress, 1.0, 160, &self.progress_animation);
+        }
         self.progress.set_sensitive(self.duration.get() > 0.0);
+        if changed {
+            self.feedback.set_icon_name(Some(if playing { "media-playback-start-symbolic" } else { "media-playback-pause-symbolic" }));
+            stop_animation(&self.feedback_animation);
+            self.feedback.set_opacity(1.0);
+            fade_to(&self.feedback, 0.0, 420, &self.feedback_animation);
+        }
     }
     pub fn set_progress(&self, elapsed: f64, duration: f64) {
         let duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
