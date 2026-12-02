@@ -45,3 +45,26 @@ cargo run --release
 ## Performance diagnostics
 
 Optional terminal measurements for troubleshooting are described in [docs/diagnostics.md](docs/diagnostics.md).
+
+## Experimental in-window player (Linux)
+
+The existing external MPV player remains the default. An opt-in prototype can
+show video in Rusty's main window using libmpv and GTK's GLArea:
+
+```fish
+# Arch: mpv, gtk4, libadwaita, Rust and Mesa/EGL development files must be installed.
+env YOUTUBE_RUSTY_EMBEDDED_PLAYER=1 cargo run --release --features embedded-player
+```
+
+Leave out the environment variable (or the feature) to use the external player.
+The prototype supports play/pause and queue navigation via Rusty's player card,
+plus 10-second seek buttons. At the end of a video, use Next to continue; it does
+not yet provide MPV scripts/quality-menu, automatic queue advance or full parity.
+It uses Rusty's configured default/per-video quality and hardware-decoding switch.
+It does not load the user's mpv config or scripts. GL/EGL and libmpv development
+libraries are needed at build time; libmpv and a working OpenGL setup are needed
+at runtime. Hardware decoding and efficient GPU interop are not guaranteed: in
+particular this prototype does not yet pass the native Wayland display to libmpv,
+so Intel systems may use a copy-back or software path. If initialization fails,
+restart without the opt-in variable to return to the regular player. This does
+not change or delete settings, playlists, history or saved videos.

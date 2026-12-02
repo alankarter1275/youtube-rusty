@@ -6,3 +6,6 @@ pub mod player_card;
 pub mod rail;
 pub mod video_card;
 pub mod window;
+
+#[cfg(all(feature = "embedded-player", target_os = "linux"))]
+pub mod embedded_player;

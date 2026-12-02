@@ -17,7 +17,7 @@ jobs:
       - name: Install GTK4 and Libadwaita dev packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev xvfb xauth mpv
+          sudo apt-get install -y --no-install-recommends pkg-config libgtk-4-dev libadwaita-1-dev libmpv-dev libegl-dev libgl-dev xvfb xauth mpv ffmpeg
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -60,6 +60,8 @@ jobs:
               ("MPV diagnostic bridge", ["cargo", "test", "-q", "mpv_bridge_local_playback", "--", "--ignored", "--nocapture"]),
               ("GTK card lifetime probe", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=cairo", "cargo", "test", "-q", "inspect_real_card_lifetimes", "--", "--ignored", "--nocapture"]),
               ("cargo build", ["cargo", "build", "-q"]),
+              ("Embedded player tests", ["cargo", "test", "-q", "--features", "embedded-player"]),
+              ("Embedded player GL playback", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=gl", "LIBGL_ALWAYS_SOFTWARE=1", "cargo", "test", "-q", "--features", "embedded-player", "embedded_player_renders_and_tears_down_local_video", "--", "--ignored", "--nocapture"]),
           ]
 
           for label, cmd in steps:
@@ -75,3 +77,10 @@ jobs:
 
           print("::notice title=CI Passed::cargo check, cargo test, and cargo build all succeeded cleanly.", flush=True)
           PY
+
+      - name: Upload resolved lockfile
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock

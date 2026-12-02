@@ -660,3 +660,11 @@ scrolledwindow,
 scrolledwindow:focus {
   outline: none;
 }
+
+/* Optional experimental in-window player. */
+.yr-embedded-player {
+  background: @yr_surface;
+  border: 1px solid alpha(@yr_text, 0.16);
+  border-radius: 10px;
+  box-shadow: 0 8px 28px alpha(black, 0.35);
+}

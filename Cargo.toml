@@ -3,7 +3,11 @@ name = "youtube-rusty"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+embedded-player = ["dep:mpv-engine"]
+
 [dependencies]
+mpv-engine = { version = "=0.2.1", optional = true }
 libadwaita = { version = "0.7", features = ["v1_5"] }
 gtk4 = { version = "0.9", features = ["v4_14"] }
 glib = "0.20"
