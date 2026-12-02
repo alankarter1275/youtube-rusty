@@ -3658,7 +3658,7 @@ impl MainWindow {
                             if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_status("Video ended · use Next to continue"); }
                         }
                     }
-                    EmbeddedEvent::Error(_) => { w.embedded_fallback("In-window playback failed"); break; }
+                    EmbeddedEvent::Error(error) => { w.embedded_fallback(&format!("In-window playback failed: {error}")); break; }
                     _ => {}
                 }
             }
