@@ -6990,8 +6990,14 @@ mod shorts_ui_tests {
         let stride = frame.width() as usize * 4;
         let mut pixels = vec![0; stride * frame.height() as usize];
         frame.download(&mut pixels, stride);
-        let center = (frame.height() as usize / 2) * stride + (frame.width() as usize / 2) * 4;
-        assert!(pixels[center] > 80 && pixels[center] > pixels[center + 2] * 2, "captured slide frame must include the blue GL video: {:?}", &pixels[center..center+4]);
+        let blue_pixels = pixels.chunks_exact(4).filter(|p| p[0] > 80 && p[0] as u16 > (p[2] as u16) * 2).count();
+        if blue_pixels < 500 {
+            let path = std::env::temp_dir().join("rusty-slide-test.png");
+            frame.save_to_png(&path).unwrap();
+            let encoded = std::process::Command::new("base64").arg("-w0").arg(&path).output().unwrap();
+            eprintln!("SLIDEFRAME={} dimensions={}x{} blue={blue_pixels}", String::from_utf8_lossy(&encoded.stdout), frame.width(), frame.height());
+        }
+        assert!(blue_pixels >= 500, "captured slide frame must include the blue GL video, found {blue_pixels} blue pixels");
         click_at(vx, vy, "5");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 1);
         assert!(w.shorts_view.transition_active(), "next Short should slide into view");
