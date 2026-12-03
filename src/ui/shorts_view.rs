@@ -1,5 +1,6 @@
 //! Docked, gesture-driven presentation for the opt-in Shorts player.
 use crate::backend::models::VideoSummary;
+use crate::ui::image_loader::ImageLoader;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
@@ -35,11 +36,15 @@ pub struct ShortsView {
     pub video_overlay: Overlay,
     pub close: Button,
     pub progress: Scale,
+    pub channel_button: Button,
+    pub metadata: GtkBox,
     pub duration: Rc<Cell<f64>>,
     pub scrubbing: Rc<Cell<bool>>,
     title: Label,
     channel: Label,
-    metadata: GtkBox,
+    channel_avatar_holder: GtkBox,
+    channel_id: RefCell<String>,
+    image_loader: Rc<ImageLoader>,
     status: Label,
     feedback: Image,
     playing: Cell<bool>,
@@ -50,10 +55,11 @@ pub struct ShortsView {
     slide_placeholder: Overlay,
     slide_title: Label,
     slide_channel: Label,
+    slide_avatar_holder: GtkBox,
 }
 
 impl ShortsView {
-    pub fn new() -> Self {
+    pub fn new(image_loader: Rc<ImageLoader>) -> Self {
         let root = GtkBox::new(Orientation::Vertical, 0);
         root.add_css_class("yr-shorts-dock");
         root.set_hexpand(false);
@@ -82,7 +88,13 @@ impl ShortsView {
         metadata.add_css_class("yr-shorts-overlay-meta");
         metadata.set_halign(Align::Fill);
         metadata.set_valign(Align::End);
-        metadata.set_can_target(false);
+        let channel_button = Button::new();
+        channel_button.add_css_class("yr-shorts-channel-button");
+        channel_button.set_halign(Align::Start);
+        channel_button.set_cursor_from_name(Some("pointer"));
+        channel_button.set_sensitive(false);
+        let channel_row = GtkBox::new(Orientation::Horizontal, 8);
+        let channel_avatar_holder = GtkBox::new(Orientation::Horizontal, 0);
         let channel = Label::new(None);
         channel.add_css_class("yr-shorts-overlay-channel");
         channel.set_halign(Align::Start);
@@ -95,7 +107,10 @@ impl ShortsView {
         title.set_wrap(true);
         title.set_lines(2);
         title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        metadata.append(&channel);
+        channel_row.append(&channel_avatar_holder);
+        channel_row.append(&channel);
+        channel_button.set_child(Some(&channel_row));
+        metadata.append(&channel_button);
         metadata.append(&title);
         video_overlay.add_overlay(&metadata);
 
@@ -190,6 +205,9 @@ impl ShortsView {
         let slide_meta = GtkBox::new(Orientation::Vertical, 3);
         slide_meta.add_css_class("yr-shorts-overlay-meta");
         slide_meta.set_valign(Align::End);
+        slide_meta.set_can_target(false);
+        let slide_channel_row = GtkBox::new(Orientation::Horizontal, 8);
+        let slide_avatar_holder = GtkBox::new(Orientation::Horizontal, 0);
         let slide_channel = Label::new(None);
         slide_channel.add_css_class("yr-shorts-overlay-channel");
         slide_channel.set_xalign(0.0);
@@ -200,17 +218,20 @@ impl ShortsView {
         slide_title.set_wrap(true);
         slide_title.set_lines(2);
         slide_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        slide_meta.append(&slide_channel);
+        slide_channel_row.append(&slide_avatar_holder);
+        slide_channel_row.append(&slide_channel);
+        slide_meta.append(&slide_channel_row);
         slide_meta.append(&slide_title);
         slide_placeholder.add_overlay(&slide_meta);
         slide_stack.add_named(&slide_placeholder, Some("loading"));
         slide_stack.set_visible_child(&video_overlay);
         frame.set_child(Some(&slide_stack));
         root.append(&frame);
-        Self { root, revealer, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, metadata, status, feedback,
+        Self { root, revealer, video_slot, video_overlay, close, progress, channel_button, metadata, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel,
+            channel_avatar_holder, channel_id: RefCell::new(String::new()), image_loader, status, feedback,
             playing: Cell::new(true), metadata_animation: Rc::new(RefCell::new(None)),
             feedback_animation: Rc::new(RefCell::new(None)), progress_animation: Rc::new(RefCell::new(None)),
-            slide_stack, slide_placeholder, slide_title, slide_channel }
+            slide_stack, slide_placeholder, slide_title, slide_channel, slide_avatar_holder }
     }
 
     pub fn transition_active(&self) -> bool { self.slide_stack.is_transition_running() }
@@ -229,6 +250,7 @@ impl ShortsView {
             .map(|s| s.property::<bool>("gtk-enable-animations")).unwrap_or(false) { return; }
         self.slide_title.set_text(&incoming.title);
         self.slide_channel.set_text(&incoming.channel_name);
+        self.replace_avatar(&self.slide_avatar_holder, &incoming.channel_id, &incoming.channel_name, &incoming.channel_avatar_url);
         self.slide_stack.set_transition_type(if direction > 0 {
             gtk4::StackTransitionType::SlideUp
         } else {
@@ -238,9 +260,36 @@ impl ShortsView {
         if !self.transition_active() { self.cancel_transition(); }
     }
 
+    // Each item gets a fresh avatar widget. In-flight image requests use weak
+    // references, so an older channel's image cannot overwrite a newer one.
+    fn replace_avatar(&self, holder: &GtkBox, id: &str, name: &str, url: &str) {
+        while let Some(child) = holder.first_child() { holder.remove(&child); }
+        let avatar = adw::Avatar::new(32, Some(name), true);
+        holder.append(&avatar);
+        if !url.is_empty() { self.image_loader.load_into_avatar(id, url, &avatar); }
+    }
+
+    pub fn set_channel(&self, id: &str, name: &str, avatar_url: &str) {
+        *self.channel_id.borrow_mut() = id.to_string();
+        self.channel.set_text(name);
+        self.channel_button.set_sensitive(!id.is_empty());
+        self.replace_avatar(&self.channel_avatar_holder, id, name, avatar_url);
+    }
+
+    pub fn channel_identity(&self) -> (String, String) {
+        (self.channel_id.borrow().clone(), self.channel.text().to_string())
+    }
+
+    #[cfg(test)]
+    pub fn channel_avatar(&self) -> adw::Avatar {
+        self.channel_avatar_holder.first_child().unwrap().downcast::<adw::Avatar>().unwrap()
+    }
+    #[cfg(test)]
+    pub fn channel_label(&self) -> &Label { &self.channel }
+
     pub fn set_item(&self, video: &VideoSummary, _index: usize, _count: usize) {
         self.title.set_text(&video.title);
-        self.channel.set_text(&video.channel_name);
+        self.set_channel(&video.channel_id, &video.channel_name, &video.channel_avatar_url);
         self.duration.set(video.duration_seconds.unwrap_or(0) as f64);
         self.scrubbing.set(false);
         self.progress.set_value(0.0);

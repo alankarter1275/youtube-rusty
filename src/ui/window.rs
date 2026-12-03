@@ -632,7 +632,7 @@ impl MainWindow {
         content_overlay.set_hexpand(true);
         content_overlay.set_vexpand(true);
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        let shorts_view = crate::ui::shorts_view::ShortsView::new();
+        let shorts_view = crate::ui::shorts_view::ShortsView::new(image_loader.clone());
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
         let content_box = {
             let content = GtkBox::new(Orientation::Horizontal, 0);
@@ -2773,21 +2773,46 @@ impl MainWindow {
             let card = self.player_card.clone();
             self.shorts_view.close.connect_clicked(move |_| card.close_btn.emit_clicked());
 
-            // A single gesture distinguishes a tap/click from a vertical touch swipe.
-            let drag = gtk4::GestureDrag::new();
-            drag.set_button(1);
-            let slot = self.shorts_view.video_slot.downgrade();
-            drag.connect_drag_begin(move |_, _, _| { if let Some(slot) = slot.upgrade() { slot.grab_focus(); } });
             let weak = Rc::downgrade(self);
-            drag.connect_drag_end(move |_, x, y| {
+            self.shorts_view.channel_button.connect_clicked(move |_| {
                 let Some(w) = weak.upgrade() else { return };
-                if y.abs() >= 45.0 && y.abs() > x.abs() {
-                    w.navigate_shorts(if y < 0.0 { 1 } else { -1 });
-                } else if x.abs() < 12.0 && y.abs() < 12.0 {
-                    w.player_card.play_pause_btn.emit_clicked();
-                }
+                let (id, name) = w.shorts_view.channel_identity();
+                if let Some(page) = w.open_channel(&id, &name) { page.select_shorts(); }
             });
-            self.shorts_view.video_slot.add_controller(drag);
+
+            // The metadata background remains a normal video tap/swipe target;
+            // only the channel button consumes its own interaction.
+            for (widget, is_metadata) in [
+                (self.shorts_view.video_slot.clone().upcast::<gtk4::Widget>(), false),
+                (self.shorts_view.metadata.clone().upcast::<gtk4::Widget>(), true),
+            ] {
+                let drag = gtk4::GestureDrag::new();
+                drag.set_button(1);
+                let slot = self.shorts_view.video_slot.downgrade();
+                let button = self.shorts_view.channel_button.downgrade();
+                let owner = widget.downgrade();
+                let blocked = Rc::new(Cell::new(false));
+                let blocked_begin = blocked.clone();
+                drag.connect_drag_begin(move |_, x, y| {
+                    let over_channel = is_metadata && button.upgrade().zip(owner.upgrade())
+                        .and_then(|(button, owner)| button.compute_bounds(&owner))
+                        .map_or(false, |r| x >= r.x() as f64 && y >= r.y() as f64
+                            && x < (r.x() + r.width()) as f64 && y < (r.y() + r.height()) as f64);
+                    blocked_begin.set(over_channel);
+                    if !over_channel { if let Some(slot) = slot.upgrade() { slot.grab_focus(); } }
+                });
+                let weak = Rc::downgrade(self);
+                drag.connect_drag_end(move |_, x, y| {
+                    if blocked.get() { return; }
+                    let Some(w) = weak.upgrade() else { return };
+                    if y.abs() >= 45.0 && y.abs() > x.abs() {
+                        w.navigate_shorts(if y < 0.0 { 1 } else { -1 });
+                    } else if x.abs() < 12.0 && y.abs() < 12.0 {
+                        w.player_card.play_pause_btn.emit_clicked();
+                    }
+                });
+                widget.add_controller(drag);
+            }
 
             let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
             scroll.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -3755,14 +3780,48 @@ impl MainWindow {
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-    fn show_shorts_content(&self, video: &VideoSummary) {
-        self.shorts_view.set_item(video, self.player_card.current_idx(), self.player_card.queue_len());
-        self.shorts_view.set_status("Preparing video…");
+    fn show_shorts_content(self: &Rc<Self>, video: &VideoSummary) {
+        if !self.shorts_view.transition_active() {
+            self.shorts_view.set_item(video, self.player_card.current_idx(), self.player_card.queue_len());
+            self.shorts_view.set_status("Preparing video…");
+            self.enrich_shorts_channel(video);
+        }
         self.queue_overlay_host.set_visible(false);
         self.shorts_view.root.set_visible(true);
         self.shorts_view.revealer.set_reveal_child(true);
         self.update_shorts_layout();
         self.update_back_button_visibility();
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn enrich_shorts_channel(self: &Rc<Self>, video: &VideoSummary) {
+        if (!video.channel_id.is_empty() && !video.channel_avatar_url.is_empty()) || video.id.is_empty()
+            || (cfg!(test) && std::env::var_os("YR_SHORTS_LOCAL_UI_TEST").is_some()) { return; }
+        let original = video.clone();
+        let seq = self.playback_seq.get();
+        let (tx, rx) = async_channel::bounded(1);
+        let engine = self.engine.clone();
+        let request = original.clone();
+        self.runtime.spawn(async move {
+            let enriched = engine.enrich_video_attribution(request).await;
+            let _ = tx.send(enriched).await;
+        });
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Ok(enriched) = rx.recv().await else { return };
+            if let Some(w) = weak.upgrade() { w.apply_shorts_attribution(seq, &original, &enriched); }
+        });
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn apply_shorts_attribution(&self, seq: u64, original: &VideoSummary, enriched: &VideoSummary) {
+        if self.playback_seq.get() != seq || !self.shorts_view.root.is_visible()
+            || self.player_card.current_video().as_ref().map(|v| v.id.as_str()) != Some(original.id.as_str())
+            || (!original.channel_id.is_empty() && !enriched.channel_id.is_empty() && original.channel_id != enriched.channel_id) { return; }
+        let id = if original.channel_id.is_empty() { &enriched.channel_id } else { &original.channel_id };
+        let name = if original.channel_name.is_empty() { &enriched.channel_name } else { &original.channel_name };
+        let avatar = if original.channel_avatar_url.is_empty() { &enriched.channel_avatar_url } else { &original.channel_avatar_url };
+        if !id.is_empty() || !avatar.is_empty() { self.shorts_view.set_channel(id, name, avatar); }
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
@@ -3837,6 +3896,7 @@ impl MainWindow {
         if self.settings_store.load().save_history { self.history_store.add(video.clone()); }
 
         let shorts = Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode();
+        let update_after_slide = shorts && self.shorts_view.transition_active();
         if shorts { self.show_shorts_content(&video); } else { self.show_browsing_content(); }
         // GL/MPV initialization can block a GTK frame. Let the dock and the
         // vertical slide complete first, then create the next engine. A
@@ -3847,17 +3907,22 @@ impl MainWindow {
                 let Some(w) = weak.upgrade() else { return glib::ControlFlow::Break };
                 if w.playback_seq.get() != seq || !w.shorts_view.root.is_visible() { return glib::ControlFlow::Break; }
                 if !w.shorts_view.revealer.is_child_revealed() || w.shorts_view.transition_active() { return glib::ControlFlow::Continue; }
-                w.initialize_embedded_player(video.clone(), seq, shorts);
+                w.initialize_embedded_player(video.clone(), seq, shorts, update_after_slide);
                 glib::ControlFlow::Break
             });
         } else {
-            self.initialize_embedded_player(video, seq, shorts);
+            self.initialize_embedded_player(video, seq, shorts, update_after_slide);
         }
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-    fn initialize_embedded_player(self: &Rc<Self>, video: VideoSummary, seq: u64, shorts: bool) {
+    fn initialize_embedded_player(self: &Rc<Self>, video: VideoSummary, seq: u64, shorts: bool, update_after_slide: bool) {
         use crate::ui::embedded_player::{EmbeddedEvent, EmbeddedPlayer};
+        if update_after_slide {
+            self.shorts_view.set_item(&video, self.player_card.current_idx(), self.player_card.queue_len());
+            self.shorts_view.set_status("Preparing video…");
+            self.enrich_shorts_channel(&video);
+        }
         // Per-item engines make late EOF/error events unambiguously stale.
         self.retire_embedded_player();
         let (sender, receiver) = async_channel::unbounded();
@@ -4573,7 +4638,9 @@ impl MainWindow {
         self.open_channels.borrow_mut().push(channel_page.clone());
         self.nav_view.push(&channel_page.page);
         self.defocus_search_bar();
-        channel_page.reload();
+        if !(cfg!(test) && std::env::var_os("YR_SHORTS_LOCAL_UI_TEST").is_some()) {
+            channel_page.reload();
+        }
 
         Some(channel_page)
     }
@@ -6862,7 +6929,7 @@ mod shorts_ui_tests {
 
     fn item(id: &str, is_short: bool) -> VideoSummary {
         VideoSummary {
-            id: id.into(), title: id.into(), channel_id: String::new(), channel_name: String::new(),
+            id: id.into(), title: id.into(), channel_id: "UCfixture".into(), channel_name: "Fixture Channel".into(),
             channel_avatar_url: String::new(), duration_seconds: Some(2), duration_text: String::new(),
             view_count_text: String::new(), view_count: None, published_text: String::new(),
             published_unix: None, is_short, thumbnail_url: String::new(), description_snippet: String::new(),
@@ -6953,6 +7020,48 @@ mod shorts_ui_tests {
         assert!(bounds.width() > 100.0 && bounds.height() > 150.0, "video must have usable bounds: {bounds:?}");
         let vx = (bounds.x() + bounds.width() / 2.0) as i32;
         let vy = (bounds.y() + bounds.height() / 2.0) as i32;
+
+        // Replacing the avatar invalidates the old weak image target. A late
+        // attribution result must never change the current channel.
+        let old_avatar = w.shorts_view.channel_avatar();
+        let old_weak = old_avatar.downgrade();
+        drop(old_avatar);
+        w.shorts_view.set_channel("UCfixture", "Fixture Channel", "");
+        assert!(old_weak.upgrade().is_none(), "old avatar must not receive a later image");
+        let original = item("one", true);
+        let mut wrong = original.clone();
+        wrong.channel_id = "UCwrong".into();
+        w.apply_shorts_attribution(first_seq, &original, &wrong);
+        assert_eq!(w.shorts_view.channel_identity().0, "UCfixture");
+        let mut late = original.clone();
+        late.channel_name = "Late channel".into();
+        w.apply_shorts_attribution(first_seq.wrapping_sub(1), &original, &late);
+        assert_eq!(w.shorts_view.channel_identity().1, "Fixture Channel");
+
+        // Exercise both halves of the actual channel button with X11 pointer
+        // events. Wide navigation must not pause or stop the current Short.
+        let click_widget = |widget: &gtk4::Widget| {
+            let rect = widget.compute_bounds(&w.window).unwrap();
+            assert!(rect.width() > 1.0 && rect.height() > 1.0);
+            click_at((rect.x() + rect.width() / 2.0) as i32, (rect.y() + rect.height() / 2.0) as i32, "1");
+        };
+        click_widget(w.shorts_view.channel_avatar().upcast_ref());
+        wait_until(Duration::from_secs(10), || w.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some("UCfixture"));
+        let page = w.open_channels.borrow().last().unwrap().clone();
+        assert_eq!(page.channel_id(), "UCfixture");
+        assert!(page.is_shorts_selected());
+        assert_eq!(w.playback_seq.get(), first_seq);
+        assert!(!w.shorts_view.progress.is_visible(), "channel click must not pause playback");
+        w.nav_view.pop_to_page(&w.home_page);
+        wait_until(Duration::from_secs(5), || w.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some("home"));
+        click_widget(w.shorts_view.channel_label().upcast_ref());
+        wait_until(Duration::from_secs(10), || w.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some("UCfixture"));
+        assert!(w.open_channels.borrow().last().unwrap().is_shorts_selected());
+        assert_eq!(w.playback_seq.get(), first_seq);
+        assert!(!w.shorts_view.progress.is_visible());
+        w.nav_view.pop_to_page(&w.home_page);
+        wait_until(Duration::from_secs(5), || w.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some("home"));
+
         click_at(vx, vy, "1");
         wait_until(Duration::from_secs(10), || w.shorts_view.progress.is_visible());
         assert!(w.shorts_view.progress.is_sensitive());
@@ -7045,6 +7154,24 @@ mod shorts_ui_tests {
         assert!(w.queue_overlay_host.is_visible());
         assert!(w.player_card.is_empty());
         assert!(w.embedded_player.borrow().is_none());
+
+        // On narrow windows the channel replaces the Shorts player in the
+        // main content area, rather than leaving it inaccessible behind it.
+        assert!(std::process::Command::new("xdotool").args(["windowsize", &id, "600", "780"]).status().unwrap().success());
+        wait_until(Duration::from_secs(10), || w.is_compact.get());
+        w.play_queue_from(vec![item("narrow-channel", true)], 0, Quality::P360, true);
+        wait_until(Duration::from_secs(20), || w.mpv_pos.get() > 0.2);
+        assert!(!w.nav_view.is_visible());
+        click_widget(w.shorts_view.channel_label().upcast_ref());
+        wait_until(Duration::from_secs(10), || !w.shorts_view.root.is_visible());
+        assert!(w.nav_view.is_visible());
+        assert!(w.embedded_player.borrow().is_none());
+        assert!(w.player_card.is_empty());
+        assert_eq!(w.nav_view.visible_page().and_then(|p| p.tag()).as_deref(), Some("UCfixture"));
+        assert!(w.open_channels.borrow().last().unwrap().is_shorts_selected());
+        assert!(std::process::Command::new("xdotool").args(["windowsize", &id, "1240", "780"]).status().unwrap().success());
+        wait_until(Duration::from_secs(10), || !w.is_compact.get());
+        w.nav_view.pop_to_page(&w.home_page);
 
         // GTK's animation preference must skip both the panel and transient
         // fades without changing playback, seek visibility or cleanup.

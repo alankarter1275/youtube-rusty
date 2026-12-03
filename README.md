@@ -85,7 +85,8 @@ Shorts loop until you scroll down/up over the video (or swipe up/down on a
 touchscreen); click or tap the video to pause or resume. While paused, drag the
 progress bar at the bottom to seek. The close button appears on hover; with
 video focused, Space pauses, Up/Down change Shorts, and Escape closes the panel.
-The dock slides in beside the browsing area. Each touchpad scroll gesture moves
+Click the channel's photo or name to browse its Shorts; on narrow windows this
+closes the player to make room. The dock slides in beside the browsing area. Each touchpad scroll gesture moves
 one Short with a vertical transition; the next video can still need time to load.
 Transitions follow GTK's system animation preference.
 Selecting a normal video stops the Short and opens external MPV. If an

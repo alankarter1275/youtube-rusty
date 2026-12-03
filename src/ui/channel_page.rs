@@ -1388,6 +1388,10 @@ impl ChannelPage {
         &self.channel_id
     }
 
+    pub fn select_shorts(&self) { self.tab_shorts.set_active(true); }
+    #[cfg(test)]
+    pub fn is_shorts_selected(&self) -> bool { self.active_tab.get() == ChannelTab::Shorts }
+
     pub fn reload(self: &Rc<Self>) {
         let _activity = crate::diagnostics::Activity::new("channel_reload");
         crate::diagnostics::next_frame("channel_reload");
@@ -1449,7 +1453,11 @@ impl ChannelPage {
                             cp.set_videos(paged);
                         }
                         Err(err) => {
-                            cp.set_load_error(&err);
+                            if cp.active_tab.get() == ChannelTab::Shorts {
+                                cp.stats_label.set_text("Could not load channel details");
+                            } else {
+                                cp.set_load_error(&err);
+                            }
                         }
                     }
                 }
@@ -1458,15 +1466,20 @@ impl ChannelPage {
 
         let cp_weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if let Ok(Ok((stats_opt, paged))) = sh_rx.recv().await {
+            if let Ok(result) = sh_rx.recv().await {
                 if let Some(cp) = cp_weak.upgrade() {
-                    if cp.reload_seq.get() != seq {
-                        return;
+                    if cp.reload_seq.get() != seq { return; }
+                    match result {
+                        Ok((stats_opt, paged)) => {
+                            if let Some(stats) = stats_opt { cp.apply_header_stats(stats); }
+                            cp.set_shorts(paged);
+                        }
+                        Err(err) if cp.active_tab.get() == ChannelTab::Shorts => {
+                            cp.is_loading.set(false);
+                            cp.show_status("Failed to load Shorts", &err);
+                        }
+                        Err(_) => {}
                     }
-                    if let Some(stats) = stats_opt {
-                        cp.apply_header_stats(stats);
-                    }
-                    cp.set_shorts(paged);
                 }
             }
         });
