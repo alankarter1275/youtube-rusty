@@ -2782,8 +2782,7 @@ impl MainWindow {
             drag.connect_drag_end(move |_, x, y| {
                 let Some(w) = weak.upgrade() else { return };
                 if y.abs() >= 45.0 && y.abs() > x.abs() {
-                    if y < 0.0 { w.player_card.next_btn.emit_clicked(); }
-                    else { w.player_card.prev_btn.emit_clicked(); }
+                    w.navigate_shorts(if y < 0.0 { 1 } else { -1 });
                 } else if x.abs() < 12.0 && y.abs() < 12.0 {
                     w.player_card.play_pause_btn.emit_clicked();
                 }
@@ -2793,15 +2792,19 @@ impl MainWindow {
             let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
             scroll.set_propagation_phase(gtk4::PropagationPhase::Capture);
             let weak = Rc::downgrade(self);
-            scroll.connect_scroll(move |_, _, dy| {
+            scroll.connect_scroll_begin(move |_| {
+                if let Some(w) = weak.upgrade() { w.shorts_scroll_gate.borrow_mut().begin(); }
+            });
+            let weak = Rc::downgrade(self);
+            scroll.connect_scroll_end(move |_| {
+                if let Some(w) = weak.upgrade() { w.shorts_scroll_gate.borrow_mut().end(); }
+            });
+            let weak = Rc::downgrade(self);
+            scroll.connect_scroll(move |controller, _, dy| {
                 if let Some(w) = weak.upgrade() {
                     let ms = w.shorts_scroll_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                    let direction = w.shorts_scroll_gate.borrow_mut().push(dy, ms);
-                    match direction {
-                        Some(1) => w.player_card.next_btn.emit_clicked(),
-                        Some(-1) => w.player_card.prev_btn.emit_clicked(),
-                        _ => {}
-                    }
+                    let direction = w.shorts_scroll_gate.borrow_mut().push(dy, ms, controller.unit() == gdk::ScrollUnit::Surface);
+                    if let Some(direction) = direction { w.navigate_shorts(direction); }
                 }
                 glib::Propagation::Stop
             });
@@ -2813,8 +2816,8 @@ impl MainWindow {
                 let Some(w) = weak.upgrade() else { return glib::Propagation::Proceed };
                 match key {
                     gdk::Key::space => w.player_card.play_pause_btn.emit_clicked(),
-                    gdk::Key::Down => w.player_card.next_btn.emit_clicked(),
-                    gdk::Key::Up => w.player_card.prev_btn.emit_clicked(),
+                    gdk::Key::Down => w.navigate_shorts(1),
+                    gdk::Key::Up => w.navigate_shorts(-1),
                     gdk::Key::Escape => w.player_card.close_btn.emit_clicked(),
                     _ => return glib::Propagation::Proceed,
                 }
@@ -3705,6 +3708,21 @@ impl MainWindow {
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn navigate_shorts(self: &Rc<Self>, direction: i8) {
+        if self.shorts_view.transition_active() { return; }
+        let before = self.player_card.current_idx();
+        let can_change = if direction > 0 { before + 1 < self.player_card.queue_len() } else { before > 0 };
+        let snapshot = if can_change { self.shorts_view.capture_outgoing() } else { None };
+        if direction > 0 { self.player_card.next_btn.emit_clicked(); }
+        else { self.player_card.prev_btn.emit_clicked(); }
+        if self.player_card.current_idx() != before && self.shorts_view.root.is_visible() {
+            if let (Some(snapshot), Some(incoming)) = (snapshot, self.player_card.current_video()) {
+                self.shorts_view.slide_to(snapshot, &incoming, direction);
+            }
+        }
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     fn update_shorts_layout(&self) {
         let active = self.shorts_view.root.is_visible();
         let full = active && self.is_compact.get();
@@ -3719,6 +3737,8 @@ impl MainWindow {
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     fn show_browsing_content(&self) {
+        self.shorts_view.cancel_transition();
+        self.shorts_scroll_gate.borrow_mut().end();
         self.shorts_view.revealer.set_reveal_child(false);
         self.shorts_view.root.set_visible(false);
         self.nav_view.set_visible(true);
@@ -6858,7 +6878,19 @@ mod shorts_ui_tests {
             referer: String::new(), is_audio_only: false, duration_secs: Some(2), title: "local".into(), ytdl_json: None,
         });
         w.present();
+        wait_until(Duration::from_secs(10), || w.window.is_mapped() && w.nav_view.width() > 300);
+        let initial_nav_width = w.nav_view.width();
         w.play_queue_from(vec![item("one", true), item("two", true)], 0, Quality::P360, true);
+        let mut saw_partial_dock = false;
+        let ctx = glib::MainContext::default();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !w.shorts_view.revealer.is_child_revealed() {
+            while ctx.pending() { ctx.iteration(false); }
+            if w.shorts_view.revealer.width() > 15 && w.shorts_view.revealer.width() < 330
+                && w.nav_view.width() < initial_nav_width { saw_partial_dock = true; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(saw_partial_dock, "the dock and browsing region should resize together during opening");
         let first_seq = w.playback_seq.get();
         assert!(w.shorts_view.root.is_visible());
         assert!(w.nav_view.is_visible(), "wide browsing remains available");
@@ -6912,16 +6944,23 @@ mod shorts_ui_tests {
         assert!(nav.width() > 300.0, "browsing must have usable width");
         click_at((nav.x() + nav.width() / 2.0) as i32, (nav.y() + nav.height() / 2.0) as i32, "5");
         assert_eq!(w.player_card.current_idx(), 0, "scrolling the browsing area must not change Shorts");
+        assert!(w.shorts_view.capture_outgoing().is_some(), "rendered frame must be available for slide");
         click_at(vx, vy, "5");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 1);
+        assert!(w.shorts_view.transition_active(), "next Short should slide into view");
+        w.navigate_shorts(-1);
+        assert_eq!(w.player_card.current_idx(), 1, "a transition cannot be interrupted by another scroll");
+        wait_until(Duration::from_secs(5), || !w.shorts_view.transition_active());
         std::thread::sleep(Duration::from_millis(300));
         click_at(vx, vy, "4");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 0);
+        assert!(w.shorts_view.transition_active(), "previous Short should slide in the opposite direction");
 
         // Adding a non-Short switches the mixed queue to external MPV.
         w.queue_video(item("long-added", false));
         assert!(w.shorts_external_fallback.get());
         assert!(w.embedded_player.borrow().is_none());
+        assert!(!w.shorts_view.transition_active(), "fallback must release the outgoing frame");
         assert!(!w.shorts_view.root.is_visible());
         assert!(w.nav_view.is_visible());
         assert!(w.queue_overlay_host.is_visible());

@@ -673,6 +673,7 @@ scrolledwindow:focus {
 .yr-shorts-dock { background: @yr_bg; padding: 12px; border-left: 1px solid alpha(@yr_text, 0.08); }
 .yr-shorts-surface, .yr-shorts-screen { background: #090807; border-radius: 12px; }
 .yr-shorts-video { background: transparent; }
+.yr-shorts-transition-placeholder { background: #090807; }
 .yr-shorts-overlay-meta {
   padding: 36px 14px 25px;
   background: linear-gradient(to top, alpha(black, 0.85), alpha(black, 0));
@@ -683,7 +684,7 @@ scrolledwindow:focus {
 .yr-shorts-feedback { color: white; background: alpha(black, 0.55); border-radius: 999px; padding: 16px; }
 .yr-shorts-close { min-width: 32px; min-height: 32px; padding: 0; border-radius: 999px; color: white; background: alpha(black, 0.65); box-shadow: none; }
 .yr-shorts-close:hover { background: alpha(black, 0.85); }
-.yr-shorts-seek { padding: 0 2px 0; }
-.yr-shorts-seek trough { min-height: 3px; border-radius: 0; background: alpha(white, 0.4); }
-.yr-shorts-seek highlight { min-height: 3px; border-radius: 0; background: @yr_accent; }
-.yr-shorts-seek slider { margin: 0; padding: 0; min-height: 16px; min-width: 16px; border-radius: 99px; background: white; border: none; box-shadow: none; }
+.yr-shorts-seek { padding: 10px 4px 8px; }
+.yr-shorts-seek trough { min-height: 2px; border: none; border-radius: 2px; background: alpha(white, 0.38); box-shadow: none; }
+.yr-shorts-seek highlight { min-height: 2px; border: none; border-radius: 2px; background: #ff4545; box-shadow: none; }
+.yr-shorts-seek slider { margin: -3px 0; padding: 0; min-height: 8px; min-width: 8px; border-radius: 99px; background: #ff4545; border: none; box-shadow: none; }

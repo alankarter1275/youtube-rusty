@@ -3,7 +3,7 @@ use crate::backend::models::VideoSummary;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, EventControllerMotion, GestureClick, Image, Label, Orientation, Overlay, Revealer, Scale};
+use gtk4::{Align, Box as GtkBox, Button, EventControllerMotion, Fixed, GestureClick, Image, Label, Orientation, Overlay, Picture, Revealer, Scale};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -46,6 +46,8 @@ pub struct ShortsView {
     metadata_animation: AnimationSlot,
     feedback_animation: AnimationSlot,
     progress_animation: AnimationSlot,
+    slide_animation: AnimationSlot,
+    slide_layer: Fixed,
 }
 
 impl ShortsView {
@@ -57,7 +59,7 @@ impl ShortsView {
         root.set_visible(false);
         let revealer = Revealer::new();
         revealer.set_transition_type(gtk4::RevealerTransitionType::SlideLeft);
-        revealer.set_transition_duration(240);
+        revealer.set_transition_duration(360);
         revealer.set_vexpand(true);
         revealer.set_reveal_child(false);
         revealer.set_child(Some(&root));
@@ -72,7 +74,6 @@ impl ShortsView {
         video_slot.set_hexpand(true);
         video_slot.set_vexpand(true);
         video_slot.set_focusable(true);
-        video_slot.set_tooltip_text(Some("Click to pause or resume · scroll for another Short"));
         video_overlay.set_child(Some(&video_slot));
 
         let metadata = GtkBox::new(Orientation::Vertical, 3);
@@ -169,11 +170,105 @@ impl ShortsView {
             fade_to(button, if button.has_focus() || hovered.get() { 1.0 } else { 0.0 }, 140, &close_animation);
         });
 
+        // Holds a single captured outgoing frame and a lightweight incoming
+        // loading card. It never owns a second video decoder or GLArea.
+        let slide_layer = Fixed::new();
+        slide_layer.set_hexpand(true);
+        slide_layer.set_vexpand(true);
+        slide_layer.set_halign(Align::Fill);
+        slide_layer.set_valign(Align::Fill);
+        slide_layer.set_can_target(false);
+        slide_layer.set_overflow(gtk4::Overflow::Hidden);
+        slide_layer.set_visible(false);
+        video_overlay.add_overlay(&slide_layer);
+
         frame.set_child(Some(&video_overlay));
         root.append(&frame);
         Self { root, revealer, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, metadata, status, feedback,
             playing: Cell::new(true), metadata_animation: Rc::new(RefCell::new(None)),
-            feedback_animation: Rc::new(RefCell::new(None)), progress_animation: Rc::new(RefCell::new(None)) }
+            feedback_animation: Rc::new(RefCell::new(None)), progress_animation: Rc::new(RefCell::new(None)),
+            slide_animation: Rc::new(RefCell::new(None)), slide_layer }
+    }
+
+    pub fn transition_active(&self) -> bool { self.slide_layer.is_visible() }
+
+    pub fn cancel_transition(&self) {
+        stop_animation(&self.slide_animation);
+        self.slide_layer.set_visible(false);
+        while let Some(child) = self.slide_layer.first_child() { self.slide_layer.remove(&child); }
+    }
+
+    /// Capture just one rendered frame before the old GLArea is retired.
+    /// Failure or disabled animations simply falls back to an immediate switch.
+    pub fn capture_outgoing(&self) -> Option<gtk4::gdk::Texture> {
+        if !self.video_overlay.is_mapped() || self.video_overlay.width() <= 1 || self.video_overlay.height() <= 1
+            || !gtk4::Settings::default().map(|s| s.property::<bool>("gtk-enable-animations")).unwrap_or(false) {
+            return None;
+        }
+        let renderer = self.video_overlay.native()?.renderer()?;
+        let paintable = gtk4::WidgetPaintable::new(Some(&self.video_overlay));
+        let snapshot = gtk4::Snapshot::new();
+        paintable.snapshot(&snapshot, self.video_overlay.width() as f64, self.video_overlay.height() as f64);
+        let node = snapshot.to_node()?;
+        let rect = gtk4::graphene::Rect::new(0.0, 0.0, self.video_overlay.width() as f32, self.video_overlay.height() as f32);
+        Some(renderer.render_texture(&node, Some(&rect)))
+    }
+
+    pub fn slide_to(&self, outgoing: gtk4::gdk::Texture, incoming: &VideoSummary, direction: i8) {
+        self.cancel_transition();
+        let picture = Picture::for_paintable(&outgoing);
+        picture.set_can_shrink(true);
+        picture.set_content_fit(gtk4::ContentFit::Fill);
+        let placeholder = Overlay::new();
+        placeholder.add_css_class("yr-shorts-transition-placeholder");
+        let status = Label::new(Some("Loading video…"));
+        status.add_css_class("yr-shorts-overlay-status");
+        status.set_halign(Align::Center);
+        status.set_valign(Align::Center);
+        placeholder.set_child(Some(&status));
+        let meta = GtkBox::new(Orientation::Vertical, 3);
+        meta.add_css_class("yr-shorts-overlay-meta");
+        meta.set_valign(Align::End);
+        let channel = Label::new(Some(&incoming.channel_name));
+        channel.add_css_class("yr-shorts-overlay-channel");
+        channel.set_xalign(0.0);
+        channel.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let title = Label::new(Some(&incoming.title));
+        title.add_css_class("yr-shorts-overlay-title");
+        title.set_xalign(0.0);
+        title.set_wrap(true);
+        title.set_lines(2);
+        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        meta.append(&channel);
+        meta.append(&title);
+        placeholder.add_overlay(&meta);
+        self.slide_layer.put(&picture, 0.0, 0.0);
+        self.slide_layer.put(&placeholder, 0.0, 0.0);
+        self.slide_layer.set_visible(true);
+        let layer = self.slide_layer.downgrade();
+        let picture_weak = picture.downgrade();
+        let placeholder_weak = placeholder.downgrade();
+        let dir = if direction >= 0 { 1.0 } else { -1.0 };
+        let target = adw::CallbackAnimationTarget::new(move |value| {
+            let (Some(layer), Some(picture), Some(placeholder)) = (layer.upgrade(), picture_weak.upgrade(), placeholder_weak.upgrade()) else { return };
+            let width = layer.width().max(1);
+            let height = layer.height().max(1);
+            picture.set_size_request(width, height);
+            placeholder.set_size_request(width, height);
+            layer.move_(&picture, 0.0, -dir * height as f64 * value);
+            layer.move_(&placeholder, 0.0, dir * height as f64 * (1.0 - value));
+        });
+        let animation = adw::TimedAnimation::new(&self.slide_layer, 0.0, 1.0, 320, target);
+        animation.set_easing(adw::Easing::EaseOutCubic);
+        let layer = self.slide_layer.downgrade();
+        animation.connect_done(move |_| {
+            if let Some(layer) = layer.upgrade() {
+                layer.set_visible(false);
+                while let Some(child) = layer.first_child() { layer.remove(&child); }
+            }
+        });
+        *self.slide_animation.borrow_mut() = Some(animation.clone());
+        animation.play();
     }
 
     pub fn set_item(&self, video: &VideoSummary, _index: usize, _count: usize) {
@@ -213,8 +308,20 @@ impl ShortsView {
         if changed {
             self.feedback.set_icon_name(Some(if playing { "media-playback-start-symbolic" } else { "media-playback-pause-symbolic" }));
             stop_animation(&self.feedback_animation);
-            self.feedback.set_opacity(1.0);
-            fade_to(&self.feedback, 0.0, 420, &self.feedback_animation);
+            self.feedback.set_opacity(0.0);
+            let feedback = self.feedback.downgrade();
+            let target = adw::CallbackAnimationTarget::new(move |value| {
+                if let Some(feedback) = feedback.upgrade() {
+                    // 100ms in, 350ms held, 350ms out.
+                    let alpha = if value < 0.125 { value / 0.125 }
+                        else if value < 0.5625 { 1.0 }
+                        else { (1.0 - value) / 0.4375 };
+                    feedback.set_opacity(alpha.clamp(0.0, 1.0));
+                }
+            });
+            let animation = adw::TimedAnimation::new(&self.feedback, 0.0, 1.0, 800, target);
+            *self.feedback_animation.borrow_mut() = Some(animation.clone());
+            animation.play();
         }
     }
     pub fn set_progress(&self, elapsed: f64, duration: f64) {
