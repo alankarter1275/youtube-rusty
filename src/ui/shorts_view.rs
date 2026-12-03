@@ -48,6 +48,7 @@ pub struct ShortsView {
     progress_animation: AnimationSlot,
     slide_animation: AnimationSlot,
     slide_layer: Fixed,
+    outgoing_paintable: gtk4::WidgetPaintable,
     slide_running: Rc<Cell<bool>>,
 }
 
@@ -183,12 +184,16 @@ impl ShortsView {
         slide_layer.set_visible(false);
         video_overlay.add_overlay(&slide_layer);
 
+        // Retain the last rendered node even between GTK frame invalidation
+        // and the next draw; constructing a paintable during a scroll can
+        // otherwise observe an empty/black frame.
+        let outgoing_paintable = gtk4::WidgetPaintable::new(Some(&video_overlay));
         frame.set_child(Some(&video_overlay));
         root.append(&frame);
         Self { root, revealer, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, metadata, status, feedback,
             playing: Cell::new(true), metadata_animation: Rc::new(RefCell::new(None)),
             feedback_animation: Rc::new(RefCell::new(None)), progress_animation: Rc::new(RefCell::new(None)),
-            slide_animation: Rc::new(RefCell::new(None)), slide_layer, slide_running: Rc::new(Cell::new(false)) }
+            slide_animation: Rc::new(RefCell::new(None)), slide_layer, outgoing_paintable, slide_running: Rc::new(Cell::new(false)) }
     }
 
     pub fn transition_active(&self) -> bool { self.slide_running.get() }
@@ -214,9 +219,8 @@ impl ShortsView {
             return None;
         }
         let renderer = self.video_overlay.native()?.renderer()?;
-        let paintable = gtk4::WidgetPaintable::new(Some(&self.video_overlay));
         let snapshot = gtk4::Snapshot::new();
-        paintable.snapshot(&snapshot, self.video_overlay.width() as f64, self.video_overlay.height() as f64);
+        self.outgoing_paintable.snapshot(&snapshot, self.video_overlay.width() as f64, self.video_overlay.height() as f64);
         let node = snapshot.to_node()?;
         let rect = gtk4::graphene::Rect::new(0.0, 0.0, self.video_overlay.width() as f32, self.video_overlay.height() as f32);
         Some(renderer.render_texture(&node, Some(&rect)))
