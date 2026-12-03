@@ -1228,7 +1228,8 @@ mod tests {
     fn diagnostics_script_is_gated_and_message_parser_is_whitelisted() {
         let ordinary = bridge_script(false, None);
         let diagnostic = bridge_script(true, None);
-        assert_eq!(ordinary, YR_BRIDGE_LUA);
+        assert!(ordinary.ends_with(YR_BRIDGE_LUA));
+        assert!(ordinary.contains("local yr_standalone_resolver = nil"));
         assert!(ordinary.contains("local yr_diagnostics = false"));
         assert!(diagnostic.contains("local yr_diagnostics = true"));
         assert!(diagnostic.contains("diagnostic_queue('queue_received', payload.sync_gen)"));

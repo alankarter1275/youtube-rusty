@@ -55,7 +55,7 @@ mod tests {
     use super::*;
     #[test]
     fn resolver_validates_ids_and_preserves_stream_metadata() {
-        assert!(valid_id("FTuiEChSEvM"));
+        assert!(valid_id("abcdefghijk"));
         assert!(!valid_id("../bad"));
         assert!(!valid_id("invalid url"));
         let result = payload(ResolvedPlayback {
