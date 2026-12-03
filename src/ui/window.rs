@@ -115,6 +115,8 @@ pub struct MainWindow {
     pref_accent_btn: Button,
     pref_quality_btn: Button,
     pref_hwdec_switch: Switch,
+    pref_shorts_switch: Switch,
+    pref_shorts_native_switch: Switch,
     pref_player_entry: Entry,
     pref_hist_switch: Switch,
     pub flow_box: FlowBox,
@@ -583,6 +585,8 @@ impl MainWindow {
             pref_accent_btn,
             pref_quality_btn,
             pref_hwdec_switch,
+            pref_shorts_switch,
+            pref_shorts_native_switch,
             pref_player_entry,
             pref_hist_switch,
             pref_clear_cache_btn,
@@ -765,6 +769,8 @@ impl MainWindow {
             pref_accent_btn,
             pref_quality_btn,
             pref_hwdec_switch,
+            pref_shorts_switch,
+            pref_shorts_native_switch,
             pref_player_entry,
             pref_hist_switch,
             flow_box,
@@ -2885,8 +2891,7 @@ impl MainWindow {
                     w.jump_or_reload_queue_index(target);
                 } else {
                     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-                    if Self::shorts_experiment_enabled() && w.player_card.is_shorts_mode()
-                        && w.use_embedded_player()
+                    if w.shorts_view.root.is_visible() && w.player_card.is_shorts_mode()
                         && (w.queue_cont_fetching.get() || w.queue_continuation.borrow().is_some())
                     {
                         w.shorts_eof();
@@ -3007,6 +3012,11 @@ impl MainWindow {
         self.pref_quality_btn
             .set_label(Quality::from_setting(&settings.default_quality).label());
         self.pref_hwdec_switch.set_active(settings.hardware_decoding);
+        let supported = cfg!(all(feature = "embedded-player", target_os = "linux"));
+        self.pref_shorts_switch.set_sensitive(supported);
+        self.pref_shorts_switch.set_active(supported && settings.shorts_in_app);
+        self.pref_shorts_native_switch.set_sensitive(supported && settings.shorts_in_app);
+        self.pref_shorts_native_switch.set_active(supported && settings.shorts_native_wayland);
         if self.pref_player_entry.text().as_str() != settings.external_player {
             self.pref_player_entry.set_text(&settings.external_player);
         }
@@ -3095,6 +3105,25 @@ impl MainWindow {
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
                 if let Some(player) = w.embedded_player.borrow().as_ref() { player.set_hwdec(active); }
             }
+            glib::Propagation::Proceed
+        });
+
+        let weak = Rc::downgrade(self);
+        self.pref_shorts_switch.connect_state_set(move |_, active| {
+            if let Some(w) = weak.upgrade() {
+                let mut settings = w.settings_store.load();
+                settings.shorts_in_app = active;
+                w.settings_store.save(&settings);
+                w.pref_shorts_native_switch.set_sensitive(active && cfg!(all(feature = "embedded-player", target_os = "linux")));
+            }
+            glib::Propagation::Proceed
+        });
+
+        let store = self.settings_store.clone();
+        self.pref_shorts_native_switch.connect_state_set(move |_, active| {
+            let mut settings = store.load();
+            settings.shorts_native_wayland = active;
+            store.save(&settings);
             glib::Propagation::Proceed
         });
 
@@ -3600,7 +3629,11 @@ impl MainWindow {
     }
 
     pub fn play_video(self: &Rc<Self>, summary: VideoSummary, quality: Quality) {
-        self.play_queue_from(vec![summary], 0, quality, false);
+        if summary.is_short {
+            self.play_shorts_queue(vec![summary], 0, Some(quality), None);
+        } else {
+            self.play_queue_from(vec![summary], 0, quality, false);
+        }
     }
 
     pub fn play_shorts_queue(
@@ -3722,14 +3755,14 @@ impl MainWindow {
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-    fn shorts_experiment_enabled() -> bool {
-        std::env::var_os("YOUTUBE_RUSTY_SHORTS_PLAYER").as_deref() == Some(std::ffi::OsStr::new("1"))
+    fn shorts_in_app_enabled(&self) -> bool {
+        self.settings_store.load().shorts_in_app
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     fn use_embedded_player(&self) -> bool {
         let legacy = std::env::var_os("YOUTUBE_RUSTY_EMBEDDED_PLAYER").as_deref() == Some(std::ffi::OsStr::new("1"));
-        crate::ui::shorts_playback::use_embedded(Self::shorts_experiment_enabled(), legacy, self.player_card.is_shorts_mode(), self.shorts_external_fallback.get())
+        crate::ui::shorts_playback::use_embedded(self.shorts_in_app_enabled(), legacy, self.player_card.is_shorts_mode(), self.shorts_external_fallback.get())
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
@@ -3890,7 +3923,7 @@ impl MainWindow {
         match after_eof(has_next, page_pending) {
             NextAction::Advance => {
                 self.shorts_waiting_for_page.set(false);
-                if self.player_card.advance_next().is_some() { self.start_embedded_player(); }
+                if self.player_card.advance_next().is_some() { self.start_mpv_full_queue(); }
             }
             NextAction::WaitForPage => {
                 self.shorts_waiting_for_page.set(true);
@@ -3932,7 +3965,7 @@ impl MainWindow {
         self.player_card.set_loading(true);
         if self.settings_store.load().save_history { self.history_store.add(video.clone()); }
 
-        let shorts = Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode();
+        let shorts = self.shorts_in_app_enabled() && self.player_card.is_shorts_mode();
         let update_after_slide = shorts && self.shorts_view.transition_active();
         if shorts { self.show_shorts_content(&video); } else { self.show_browsing_content(); }
         // GL/MPV initialization can block a GTK frame. Let the dock and the
@@ -3963,8 +3996,9 @@ impl MainWindow {
         // Per-item engines make late EOF/error events unambiguously stale.
         self.retire_embedded_player();
         let (sender, receiver) = async_channel::unbounded();
-        let hwdec = self.settings_store.load().hardware_decoding;
-        let created = if shorts { EmbeddedPlayer::new_shorts(hwdec, sender) } else { EmbeddedPlayer::new(hwdec, sender) };
+        let settings = self.settings_store.load();
+        let hwdec = settings.hardware_decoding;
+        let created = if shorts { EmbeddedPlayer::new_shorts(hwdec, settings.shorts_native_wayland, sender) } else { EmbeddedPlayer::new(hwdec, sender) };
         let player = match created {
             Ok(player) => player,
             Err(_) => { self.embedded_fallback("In-window player unavailable"); return; }
@@ -4227,7 +4261,7 @@ impl MainWindow {
         let explicitly_short = summary.is_short;
         self.player_card.add_item(summary);
         #[cfg(all(feature = "embedded-player", target_os = "linux"))]
-        if !explicitly_short && Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode() && self.use_embedded_player() {
+        if !explicitly_short && self.shorts_view.root.is_visible() && self.player_card.is_shorts_mode() {
             self.embedded_fallback("Mixed queue");
             return;
         }
@@ -6638,6 +6672,8 @@ fn build_inline_preferences_view() -> (
     Button,
     Button,
     Switch,
+    Switch,
+    Switch,
     Entry,
     Switch,
     Button,
@@ -6718,6 +6754,27 @@ fn build_inline_preferences_view() -> (
     ));
     card_play.append(&make_pref_sep());
 
+    let shorts_switch = Switch::new();
+    shorts_switch.set_valign(Align::Center);
+    set_pointer(&shorts_switch);
+    let shorts_description = if cfg!(all(feature = "embedded-player", target_os = "linux")) {
+        "Off uses external MPV; applies when selecting or manually changing a video"
+    } else {
+        "Unavailable in this build; Shorts use external MPV"
+    };
+    card_play.append(&make_pref_row("Play Shorts in Rusty", shorts_description, &shorts_switch));
+    card_play.append(&make_pref_sep());
+
+    let shorts_native_switch = Switch::new();
+    shorts_native_switch.set_valign(Align::Center);
+    set_pointer(&shorts_native_switch);
+    card_play.append(&make_pref_row(
+        "Experimental native Wayland video",
+        "May improve Shorts performance, but can crash or hang Rusty. Applies to the next Short.",
+        &shorts_native_switch,
+    ));
+    card_play.append(&make_pref_sep());
+
     let player_entry = Entry::builder()
         .text("mpv")
         .width_chars(10)
@@ -6794,6 +6851,8 @@ fn build_inline_preferences_view() -> (
         accent_btn,
         quality_btn,
         hwdec_switch,
+        shorts_switch,
+        shorts_native_switch,
         player_entry,
         hist_switch,
         clear_cache_btn,
@@ -6994,7 +7053,8 @@ mod shorts_ui_tests {
         std::env::set_var("XDG_CACHE_HOME", tmp.join("cache"));
         std::env::set_var("XDG_DATA_HOME", tmp.join("data"));
         std::env::set_var("YR_SHORTS_LOCAL_UI_TEST", "1");
-        std::env::set_var("YOUTUBE_RUSTY_SHORTS_PLAYER", "1");
+        std::env::remove_var("YOUTUBE_RUSTY_SHORTS_PLAYER");
+        std::env::remove_var("YOUTUBE_RUSTY_EMBEDDED_PLAYER");
         std::env::remove_var("YOUTUBE_RUSTY_WAYLAND_DISPLAY");
         adw::init().unwrap();
         let video = tmp.join("fixture.mkv");
@@ -7272,6 +7332,35 @@ mod shorts_ui_tests {
         assert!(w.embedded_player.borrow().is_none(), "closing during opening must cancel the pending player");
         assert!(!w.shorts_view.root.is_visible());
 
+        // The preference persists, doesn't interrupt the current Short, and is
+        // applied on the next manual navigation. No real external MPV is
+        // launched in this local integration fixture.
+        assert!(w.settings_store.load().shorts_in_app);
+        w.play_shorts_queue(vec![item("setting-a", true), item("setting-b", true)], 0, None, None);
+        wait_until(Duration::from_secs(10), || w.embedded_player.borrow().is_some());
+        w.pref_shorts_switch.set_active(false);
+        assert!(!w.settings_store.load().shorts_in_app);
+        assert!(w.embedded_player.borrow().is_some(), "changing preference must not interrupt current playback");
+        assert!(!w.pref_shorts_native_switch.is_sensitive());
+        w.player_card.next_btn.emit_clicked();
+        assert!(!w.shorts_view.root.is_visible());
+        assert!(w.embedded_player.borrow().is_none(), "next video must switch to external playback");
+        assert!(!w.use_embedded_player());
+        w.sync_preferences_ui(&w.settings_store.load());
+        assert!(!w.pref_shorts_switch.is_active());
+        w.pref_shorts_switch.set_active(true);
+        assert!(w.settings_store.load().shorts_in_app);
+        assert!(w.pref_shorts_native_switch.is_sensitive());
+        w.pref_shorts_native_switch.set_active(true);
+        assert!(w.settings_store.load().shorts_native_wayland);
+        w.pref_shorts_native_switch.set_active(false);
+        assert!(!w.settings_store.load().shorts_native_wayland);
+        w.play_shorts_queue(vec![item("setting-c", true)], 0, None, None);
+        wait_until(Duration::from_secs(10), || w.embedded_player.borrow().is_some());
+        w.embedded_fallback("fixture failure");
+        assert!(w.shorts_external_fallback.get());
+        assert!(!w.use_embedded_player(), "reported errors must fall back to external MPV");
+        assert!(!w.shorts_view.root.is_visible());
         w.player_card.set_queue(vec![item("long", false)], 0, false);
         assert!(!w.use_embedded_player(), "normal videos must stay external");
         w.window.close();

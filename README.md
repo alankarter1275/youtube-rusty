@@ -23,7 +23,7 @@ A fast, lightweight desktop YouTube app for Linux, built with **Rust**, **GTK4**
 
 ### Arch Linux
 ```bash
-sudo pacman -S rust cargo gtk4 libadwaita mpv
+sudo pacman -S rust cargo gtk4 libadwaita mpv mesa libglvnd pkgconf
 ```
 *(Optional: install `ffmpeg` if you want 720p/1080p downloads combined automatically.)*
 
@@ -46,64 +46,56 @@ cargo run --release
 
 Optional terminal measurements for troubleshooting are described in [docs/diagnostics.md](docs/diagnostics.md).
 
-## Experimental in-window player (Linux)
+## Shorts playback
 
-The existing external MPV player remains the default. Quit any running Rusty
-instance first. An opt-in prototype can show video in Rusty's main window using
-libmpv and GTK's GLArea:
+On Linux, Shorts play in Rusty's window by default. In **Preferences → Playback**,
+turn off **Play Shorts in Rusty** to use external MPV instead. The change takes
+effect when selecting a video or manually changing to another Short; it does
+not interrupt the current Short. Existing settings, history and playlists are
+preserved. Ordinary videos still open in external MPV.
 
-```fish
-# Arch: mpv, gtk4, libadwaita, Rust and Mesa/EGL development files must be installed.
-env YOUTUBE_RUSTY_EMBEDDED_PLAYER=1 cargo run --release --features embedded-player
-```
+The default build needs libmpv and OpenGL/EGL development libraries (on Debian or
+Ubuntu: `libmpv-dev`, `libegl-dev`, `libgl-dev`, in addition to GTK4 and
+Libadwaita development packages). At runtime, libmpv and working OpenGL are
+required. An external-only build is available with
+`cargo run --release --no-default-features`; its in-window setting is disabled.
 
-Leave out the environment variable (or the feature) to use the external player.
-The prototype supports play/pause and queue navigation via Rusty's player card,
-plus 10-second seek buttons. At the end of a video, use Next to continue; it does
-not yet provide MPV scripts/quality-menu, automatic queue advance or full parity.
-It uses Rusty's configured default/per-video quality and hardware-decoding switch.
-It does not load the user's mpv config or scripts. GL/EGL and libmpv development
-libraries are needed at build time; libmpv and a working OpenGL setup are needed
-at runtime. Hardware decoding and efficient GPU interop are not guaranteed: in
-particular the default prototype does not pass the native Wayland display to
-libmpv, so Intel systems may use a copy-back or software path. If initialization fails,
-restart without the opt-in variable to return to the regular player. This does
-not change or delete settings, playlists, history or saved videos.
-
-### Experimental Shorts in the main window
-
-On Linux, close Rusty and launch this **separate opt-in** prototype:
-
-```fish
-env YOUTUBE_RUSTY_SHORTS_PLAYER=1 YOUTUBE_RUSTY_WAYLAND_DISPLAY=1 cargo run --release --features embedded-player
-```
-
-Explicit Shorts queues play in a portrait panel to the right of the browsing
-area, or fill the content area on narrow windows. Ordinary videos remain in
-external MPV and the floating player card is hidden while Shorts are open.
-Shorts loop until you scroll down/up over the video (or swipe up/down on a
-touchscreen); click or tap the video to pause or resume. While paused, drag the
-progress bar at the bottom to seek. The close button appears on hover; with
+Explicit Shorts queues play in a portrait panel to the right of browsing, or
+fill the content area on narrow windows. The floating player card is hidden
+while Shorts are open. Shorts loop until you scroll down/up over the video (or
+swipe up/down on a touchscreen); click or tap to pause or resume. While paused,
+drag the bottom progress bar to seek. The close button appears on hover; with
 video focused, Space pauses, Up/Down change Shorts, and Escape closes the panel.
 Click the channel's photo or name to browse its Shorts; on narrow windows this
-closes the player to make room. The dock slides in beside the browsing area. Each touchpad scroll gesture moves
-one Short with a vertical transition; the next video can still need time to load.
-Transitions follow GTK's system animation preference.
-Selecting a normal video stops the Short and opens external MPV. If an
-ordinary video is added to a Shorts queue, the queue switches to external MPV
-rather than guessing its type. The prototype falls back to external MPV after
-a reported initialization or playback error; turning off the variables returns
-to the default external player. It does not delete user data; normal history
-settings still apply.
+closes the player to make room. Each touchpad scroll gesture moves one Short
+with a vertical transition; the next video can still need time to load.
+Transitions follow GTK's system animation preference. If a normal video is added
+to a Shorts queue, the queue switches to external MPV. Reported initialization
+or playback errors also fall back to external MPV.
 
-**Risk:** the native Wayland option is experimental. It improved one Intel
-machine, but crashed in libva-wayland on a headless software-rendering CI
-setup. Common software renderers are guarded, not all driver/compositor
-combinations. A native crash or graphics hang cannot be caught by Rusty, and
-could close the app; save other work before trying. Omit
-`YOUTUBE_RUSTY_WAYLAND_DISPLAY=1` to use the older, potentially slower embedded
-rendering path. External MPV continues to be available by omitting the Shorts
-variable, and user settings, history and playlists are not deleted.
+### Experimental native Wayland acceleration
+
+**Preferences → Playback → Experimental native Wayland video** is off by default.
+On compatible hardware it may improve in-window Shorts performance; turn it on
+and select the next Short to try it. It requires Wayland and hardware decoding.
+**Risk:** this path improved one Intel machine, but crashed in libva-wayland
+on a headless software-rendering setup. Common software renderers are guarded,
+but other driver/compositor combinations can crash or hang Rusty; native
+crashes cannot be caught by the fallback. Save other work before trying it.
+Turn the setting off to return to the potentially slower, safer rendering path.
+The `YOUTUBE_RUSTY_WAYLAND_DISPLAY=1` environment variable also forces this
+experiment for Shorts and the separate comparison test; remove it to disable the
+experiment via the setting. Neither path guarantees hardware decoding or
+zero-copy.
+
+### Experimental general in-window player
+
+The older general-video prototype remains available via
+`YOUTUBE_RUSTY_EMBEDDED_PLAYER=1 cargo run --release`. To use it for ordinary
+videos, first turn off **Play Shorts in Rusty**. The Shorts preference still
+takes precedence: when off, Shorts use external MPV even with this variable set.
+This prototype lacks full external-MPV parity and does not load user MPV config
+or scripts. Remove the variable to use external MPV for ordinary videos.
 
 ### One-shot playback comparison
 
@@ -133,7 +125,7 @@ Acceptance does **not** prove hardware decoding, zero-copy, or improved
 performance. On non-Wayland GTK backends, recognized software renderers, or
 an ordinary initialization error, the test falls back to the old render path;
 it cannot recover from a native driver crash. The variable also enables the
-native path in the explicitly opted-in Shorts prototype described above; it
+native path for in-window Shorts described above; it
 does not affect the older general in-window player or external MPV.
 
 Choose either a local video file (preferably longer than 20 seconds) or a

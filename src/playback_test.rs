@@ -165,7 +165,7 @@ fn context_drain() {
 fn embedded(stream: &ResolvedPlayback, seconds: u64, null_audio: bool) -> Result<Report, &'static str> {
     let start = Instant::now();
     let (tx, rx) = async_channel::unbounded();
-    let player = EmbeddedPlayer::new_with_audio(true, tx, null_audio, true, false).map_err(|_| "embedded_init_failed")?;
+    let player = EmbeddedPlayer::new_with_audio(true, tx, null_audio, crate::ui::embedded_player::native_wayland_env_requested(), false).map_err(|_| "embedded_init_failed")?;
     player.test_volume(25.0);
     let window = Window::new();
     window.set_title(Some("Rusty playback test — in-window"));

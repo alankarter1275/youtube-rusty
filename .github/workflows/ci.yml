@@ -72,6 +72,8 @@ jobs:
           steps = [
               ("cargo check", ["cargo", "check", "-q", "--locked", "--all-targets"]),
               ("cargo test", ["cargo", "test", "-q", "--locked"]),
+              ("External-only build check", ["cargo", "check", "-q", "--locked", "--all-targets", "--no-default-features"]),
+              ("External-only tests", ["cargo", "test", "-q", "--locked", "--no-default-features"]),
               ("MPV diagnostic bridge", ["cargo", "test", "-q", "--locked", "mpv_bridge_local_playback", "--", "--ignored", "--nocapture"]),
               ("GTK card lifetime probe", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=cairo", "cargo", "test", "-q", "--locked", "inspect_real_card_lifetimes", "--", "--ignored", "--nocapture"]),
               ("cargo build", ["cargo", "build", "-q", "--locked"]),

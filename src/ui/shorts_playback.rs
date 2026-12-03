@@ -1,9 +1,10 @@
-//! Pure routing and end-of-queue decisions for the opt-in Shorts prototype.
+//! Pure routing and end-of-queue decisions for the Shorts player.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NextAction { Advance, WaitForPage, Finish }
 
-pub fn use_embedded(shorts_opt_in: bool, legacy_opt_in: bool, is_shorts: bool, fallback: bool) -> bool {
-    !fallback && if shorts_opt_in { is_shorts } else { legacy_opt_in }
+pub fn use_embedded(shorts_in_app: bool, legacy_opt_in: bool, is_shorts: bool, fallback: bool) -> bool {
+    if fallback { return false; }
+    if is_shorts { shorts_in_app } else { !shorts_in_app && legacy_opt_in }
 }
 
 pub fn after_eof(has_next: bool, page_pending: bool) -> NextAction {
@@ -20,6 +21,8 @@ mod tests {
         assert!(!use_embedded(true, false, true, true));
         assert!(use_embedded(false, true, false, false));
         assert!(!use_embedded(false, false, true, false));
+        assert!(!use_embedded(false, true, true, false), "the Shorts preference must win even with the legacy experiment");
+        assert!(!use_embedded(false, false, false, false));
     }
     #[test]
     fn eof_does_not_skip_or_loop_the_queue() {

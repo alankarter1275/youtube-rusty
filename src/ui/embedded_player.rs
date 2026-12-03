@@ -78,6 +78,10 @@ pub enum EmbeddedEvent {
     Error(String),
 }
 
+pub(crate) fn native_wayland_env_requested() -> bool {
+    std::env::var_os("YOUTUBE_RUSTY_WAYLAND_DISPLAY").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 pub struct EmbeddedPlayer {
     pub root: GtkBox,
     pub close: Button,
@@ -93,11 +97,12 @@ impl EmbeddedPlayer {
         Self::new_with_audio(hwdec, events, cfg!(test), false, false)
     }
 
-    pub fn new_shorts(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>) -> Result<Rc<Self>, String> {
-        Self::new_with_audio(hwdec, events, cfg!(test), true, true)
+    pub fn new_shorts(hwdec: bool, native_wayland: bool, events: async_channel::Sender<EmbeddedEvent>) -> Result<Rc<Self>, String> {
+        let requested = native_wayland || native_wayland_env_requested();
+        Self::new_with_audio(hwdec, events, cfg!(test), requested, true)
     }
 
-    pub(crate) fn new_with_audio(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>, null_audio: bool, allow_native_experiment: bool, portrait: bool) -> Result<Rc<Self>, String> {
+    pub(crate) fn new_with_audio(hwdec: bool, events: async_channel::Sender<EmbeddedEvent>, null_audio: bool, native_wayland: bool, portrait: bool) -> Result<Rc<Self>, String> {
         let builder = Engine::video()
             .property("config", "no")
             .property("ytdl", "no")
@@ -192,7 +197,7 @@ impl EmbeddedPlayer {
                     let _ = events.try_send(EmbeddedEvent::Error(format!("OpenGL unavailable: {err}")));
                     return;
                 }
-                let requested = allow_native_experiment && hwdec && std::env::var_os("YOUTUBE_RUSTY_WAYLAND_DISPLAY").as_deref() == Some(std::ffi::OsStr::new("1"));
+                let requested = native_wayland && hwdec;
                 let native = if requested {
                     match native_display_for_experiment(&display) {
                         Ok(display) => Some(display),
@@ -396,7 +401,7 @@ mod tests {
         let context = glib::MainContext::default();
         for item in 0..2 {
             let (tx, rx) = async_channel::unbounded();
-            let player = EmbeddedPlayer::new_shorts(false, tx).unwrap();
+            let player = EmbeddedPlayer::new_shorts(false, false, tx).unwrap();
             assert!(player.root.has_css_class("yr-shorts-video"));
             overlay.add_overlay(&player.root);
             player.root.set_visible(true);
