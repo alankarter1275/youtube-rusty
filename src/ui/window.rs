@@ -6880,17 +6880,21 @@ mod shorts_ui_tests {
         w.present();
         wait_until(Duration::from_secs(10), || w.window.is_mapped() && w.nav_view.width() > 300);
         let initial_nav_width = w.nav_view.width();
+        eprintln!("dock before: nav={initial_nav_width} revealer_mapped={} animations={}", w.shorts_view.revealer.is_mapped(), gtk4::Settings::default().unwrap().property::<bool>("gtk-enable-animations"));
         w.play_queue_from(vec![item("one", true), item("two", true)], 0, Quality::P360, true);
+        eprintln!("dock after: nav={} dock={} mapped={} revealed={} compact={}", w.nav_view.width(), w.shorts_view.revealer.width(), w.shorts_view.revealer.is_mapped(), w.shorts_view.revealer.is_child_revealed(), w.is_compact.get());
+        let mut sizes = Vec::new();
         let mut saw_partial_dock = false;
         let ctx = glib::MainContext::default();
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && !w.shorts_view.revealer.is_child_revealed() {
             while ctx.pending() { ctx.iteration(false); }
+            sizes.push((w.shorts_view.revealer.width(), w.nav_view.width()));
             if w.shorts_view.revealer.width() > 15 && w.shorts_view.revealer.width() < 330
                 && w.nav_view.width() < initial_nav_width { saw_partial_dock = true; }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(saw_partial_dock, "the dock and browsing region should resize together during opening");
+        assert!(saw_partial_dock, "the dock and browsing region should resize together during opening: {sizes:?}");
         let first_seq = w.playback_seq.get();
         assert!(w.shorts_view.root.is_visible());
         assert!(w.nav_view.is_visible(), "wide browsing remains available");
