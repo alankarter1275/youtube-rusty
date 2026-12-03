@@ -12,6 +12,8 @@ pub struct AppSettings {
     pub shorts_in_app: bool,
     /// Risky native Wayland interop; intentionally opt-in, even on new installs.
     pub shorts_native_wayland: bool,
+    /// Experimental: allow external MPV to continue after closing Rusty.
+    pub standalone_mpv: bool,
     pub external_player: String,
     pub save_history: bool,
     pub color_scheme: String,
@@ -27,6 +29,7 @@ impl Default for AppSettings {
             hardware_decoding: true,
             shorts_in_app: true,
             shorts_native_wayland: false,
+            standalone_mpv: false,
             external_player: "mpv".to_string(),
             save_history: true,
             color_scheme: "dark".to_string(),
@@ -98,9 +101,11 @@ mod tests {
         let mut s = store.load();
         assert_eq!(s.default_quality, "360p");
         assert_eq!(s.accent_color, "terracotta");
+        assert!(!s.standalone_mpv);
         assert!(s.shorts_in_app);
         assert!(!s.shorts_native_wayland);
 
+        s.standalone_mpv = true;
         s.shorts_in_app = false;
         s.shorts_native_wayland = true;
         s.default_quality = "720p".to_string();
@@ -110,6 +115,7 @@ mod tests {
 
         let loaded = store.load();
         assert_eq!(loaded.default_quality, "720p");
+        assert!(loaded.standalone_mpv);
         assert!(!loaded.shorts_in_app);
         assert!(loaded.shorts_native_wayland);
         assert_eq!(loaded.accent_color, "forest");
@@ -140,6 +146,7 @@ mod tests {
         let loaded = SettingsStore::with_path(path.clone()).load();
         assert_eq!(loaded.default_quality, "720p");
         assert!(loaded.custom_home_categories.is_empty());
+        assert!(!loaded.standalone_mpv);
         assert!(loaded.shorts_in_app, "older installations default to in-window Shorts");
         assert!(!loaded.shorts_native_wayland, "native graphics remains opt-in");
         assert_eq!(loaded.external_player, "mpv");

@@ -118,6 +118,7 @@ pub struct MainWindow {
     pref_shorts_switch: Switch,
     pref_shorts_native_switch: Switch,
     pref_player_entry: Entry,
+    pref_standalone_switch: Switch,
     pref_hist_switch: Switch,
     pub flow_box: FlowBox,
     status_box: GtkBox,
@@ -588,6 +589,7 @@ impl MainWindow {
             pref_shorts_switch,
             pref_shorts_native_switch,
             pref_player_entry,
+            pref_standalone_switch,
             pref_hist_switch,
             pref_clear_cache_btn,
             pref_clear_hist_btn,
@@ -772,6 +774,7 @@ impl MainWindow {
             pref_shorts_switch,
             pref_shorts_native_switch,
             pref_player_entry,
+            pref_standalone_switch,
             pref_hist_switch,
             flow_box,
             status_box,
@@ -2256,11 +2259,18 @@ impl MainWindow {
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
             if let Some(w) = weak.upgrade() {
+                if let Some(sess) = w.mpv_session.borrow().as_ref() {
+                    if sess.standalone() && w.mpv_sync_gen.get() > 0 && w.mpv_acked_gen.get() != w.mpv_sync_gen.get() {
+                        w.toast_overlay.add_toast(adw::Toast::new("Wait for the MPV queue to finish loading before closing Rusty."));
+                        return glib::Propagation::Stop;
+                    }
+                }
+                let keep_playing = !w.player_card.is_empty() && w.mpv_sync_gen.get() > 0;
                 w.reset_mpv_queue_tracking();
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
                 w.retire_embedded_player();
                 if let Some(sess) = w.mpv_session.borrow_mut().take() {
-                    sess.shutdown();
+                    if !(keep_playing && sess.detach()) { sess.shutdown(); }
                 }
             }
             glib::Propagation::Proceed
@@ -3020,6 +3030,8 @@ impl MainWindow {
         if self.pref_player_entry.text().as_str() != settings.external_player {
             self.pref_player_entry.set_text(&settings.external_player);
         }
+        self.pref_standalone_switch.set_sensitive(cfg!(target_os = "linux"));
+        self.pref_standalone_switch.set_active(cfg!(target_os = "linux") && settings.standalone_mpv);
         self.pref_hist_switch.set_active(settings.save_history);
     }
 
@@ -3137,6 +3149,14 @@ impl MainWindow {
                 txt
             };
             store_pl.save(&s);
+        });
+
+        let store = self.settings_store.clone();
+        self.pref_standalone_switch.connect_state_set(move |_, active| {
+            let mut settings = store.load();
+            settings.standalone_mpv = active;
+            store.save(&settings);
+            glib::Propagation::Proceed
         });
 
         let store_h = self.settings_store.clone();
@@ -4325,7 +4345,8 @@ impl MainWindow {
         {
             let mut slot = self.mpv_session.borrow_mut();
             if let Some(existing) = slot.as_ref() {
-                let same_cmd = *self.mpv_player_cmd.borrow() == settings.external_player;
+                let same_cmd = *self.mpv_player_cmd.borrow() == settings.external_player
+                    && existing.standalone() == (cfg!(target_os = "linux") && settings.standalone_mpv);
                 if existing.is_alive() && same_cmd {
                     return existing.clone();
                 }
@@ -6676,6 +6697,7 @@ fn build_inline_preferences_view() -> (
     Switch,
     Entry,
     Switch,
+    Switch,
     Button,
     Button,
 ) {
@@ -6788,6 +6810,17 @@ fn build_inline_preferences_view() -> (
         &player_entry,
     ));
 
+    let standalone_switch = Switch::new();
+    standalone_switch.set_valign(Align::Center);
+    set_pointer(&standalone_switch);
+    card_play.append(&make_pref_sep());
+    card_play.append(&make_pref_row(
+        "Keep MPV playing after closing Rusty",
+        if cfg!(target_os = "linux") { "Experimental; applies to the next external session. Only the loaded queue continues, using a temporary resolver." }
+        else { "Unavailable on this platform." },
+        &standalone_switch,
+    ));
+
     g_play.append(&card_play);
     col.append(&g_play);
 
@@ -6854,6 +6887,7 @@ fn build_inline_preferences_view() -> (
         shorts_switch,
         shorts_native_switch,
         player_entry,
+        standalone_switch,
         hist_switch,
         clear_cache_btn,
         clear_hist_btn,

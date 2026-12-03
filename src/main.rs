@@ -71,6 +71,11 @@ fn configure_glib_log_filter() {
 
 fn main() {
     configure_low_memory_allocator();
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--mpv-resolve") {
+        player::standalone::run(&args[2..]);
+        return;
+    }
     configure_glib_log_filter();
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     if std::env::args().nth(1).as_deref() == Some("--player-test") {

@@ -157,10 +157,9 @@ mp.register_script_message('sync-queue', function(json_path)
     end
 end)
 
-mp.register_script_message('resolved', function(req_id, json_path)
+local function finish_resolve(req_id, data)
     local hook = pending_hooks[req_id]
     pending_hooks[req_id] = nil
-    local data = read_and_remove_json(json_path)
 
     if hook then
         if req_id == active_req_id and data then
@@ -202,6 +201,16 @@ mp.register_script_message('resolved', function(req_id, json_path)
         end
         hook:cont()
     end
+end
+
+mp.register_script_message('resolved', function(req_id, json_path)
+    finish_resolve(req_id, read_and_remove_json(json_path))
+end)
+
+mp.register_script_message('set-default-quality', function(quality)
+    if quality == '360p' or quality == '720p' or quality == '1080p' or quality == 'audio' then
+        yr_default_quality = quality
+    end
 end)
 
 mp.add_hook('on_load', 10, function(hook)
@@ -224,8 +233,27 @@ mp.add_hook('on_load', 10, function(hook)
     active_req_id = req_id
     pending_hooks[req_id] = hook
     hook:defer()
-    mp.commandv('script-message', 'yr-resolve', req_id, path, ytdl_fmt or '')
+    if yr_standalone_resolver then
+        mp.command_native_async({
+            name = 'subprocess', playback_only = true, capture_stdout = true,
+            args = {yr_standalone_resolver, '--mpv-resolve', path, yr_default_quality, ytdl_fmt or ''},
+        }, function(success, result)
+            local data = success and result and result.status == 0 and utils.parse_json(result.stdout or '') or nil
+            finish_resolve(req_id, data or {ok = false})
+        end)
+    else
+        mp.commandv('script-message', 'yr-resolve', req_id, path, ytdl_fmt or '')
+    end
 end)
+
+if yr_standalone_dir then
+    mp.register_event('shutdown', function()
+        for _, name in ipairs(utils.readdir(yr_standalone_dir, 'all') or {}) do
+            if name ~= '.' and name ~= '..' then os.remove(yr_standalone_dir .. '/' .. name) end
+        end
+        os.remove(yr_standalone_dir)
+    end)
+end
 
 mp.add_hook('on_after_end_file', 50, function()
     mp.del_property('user-data/mpv/ytdl/json-subprocess-result')
@@ -257,12 +285,22 @@ pub enum MpvEvent {
 struct QueueTrace { generation: u64, trace_id: u64 }
 struct QueuedCommand { body: String, trace: Option<QueueTrace> }
 
-fn bridge_script(diagnostics: bool) -> String {
-    if diagnostics {
-        YR_BRIDGE_LUA.replacen("local yr_diagnostics = false", "local yr_diagnostics = true", 1)
-    } else {
-        YR_BRIDGE_LUA.to_owned()
+fn bridge_script(diagnostics: bool, standalone: Option<(&Path, &Path, Quality)>) -> String {
+    fn hex_path(path: &Path) -> String {
+        use std::fmt::Write;
+        let mut result = String::new();
+        for byte in path.to_string_lossy().as_bytes() { let _ = write!(result, "{byte:02x}"); }
+        result
     }
+    let prefix = if let Some((resolver, dir, quality)) = standalone {
+        format!("local function yr_unhex(s) return (s:gsub('..', function(x) return string.char(tonumber(x, 16)) end)) end\nlocal yr_standalone_resolver = yr_unhex('{}')\nlocal yr_standalone_dir = yr_unhex('{}')\nlocal yr_default_quality = '{}'\n", hex_path(resolver), hex_path(dir), quality.as_setting())
+    } else {
+        "local yr_standalone_resolver = nil\nlocal yr_standalone_dir = nil\nlocal yr_default_quality = '360p'\n".to_string()
+    };
+    let body = if diagnostics {
+        YR_BRIDGE_LUA.replacen("local yr_diagnostics = false", "local yr_diagnostics = true", 1)
+    } else { YR_BRIDGE_LUA.to_owned() };
+    prefix + &body
 }
 
 // Never trust an arbitrary script-message as a log label or print its payload.
@@ -286,6 +324,8 @@ pub struct MpvSession {
     session_seq: u64,
     process: Arc<Mutex<Option<Child>>>,
     is_running: Arc<AtomicBool>,
+    detached: Arc<AtomicBool>,
+    standalone: bool,
 }
 
 fn youtube_watch_url(video_id: &str) -> String {
@@ -404,15 +444,20 @@ impl MpvSession {
 
         let sock_path = ipc_dir.join("mpv.sock");
         let script_path = ipc_dir.join("yr_bridge.lua");
-        let _ = std::fs::write(&script_path, bridge_script(crate::diagnostics::enabled()));
-
         let initial_quality = Quality::from_setting(&settings.default_quality);
+        let resolver = std::env::current_exe().ok().filter(|path| path.to_str().is_some());
+        #[cfg(test)]
+        let resolver = std::env::var_os("YR_TEST_STANDALONE_HELPER").map(PathBuf::from).or(resolver);
+        let standalone = cfg!(target_os = "linux") && settings.standalone_mpv && resolver.is_some();
+        let script_config = if standalone { resolver.as_deref().map(|exe| (exe, ipc_dir.as_path(), initial_quality)) } else { None };
+        let _ = std::fs::write(&script_path, bridge_script(crate::diagnostics::enabled(), script_config));
         let default_quality = Arc::new(Mutex::new(initial_quality));
 
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<QueuedCommand>();
         let (imm_tx, mut imm_rx) = mpsc::unbounded_channel::<String>();
         let process_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let is_running = Arc::new(AtomicBool::new(true));
+        let detached = Arc::new(AtomicBool::new(false));
 
         let player_raw = settings.external_player.trim();
         let player_str = if player_raw.is_empty() {
@@ -435,6 +480,7 @@ impl MpvSession {
         let proc_for_task = process_slot.clone();
         let running_for_task = is_running.clone();
         let quality_for_task = default_quality.clone();
+        let detached_for_task = detached.clone();
 
         let spawn_to_ipc = crate::diagnostics::Span::new("mpv_spawn_to_ipc");
         runtime.spawn(async move {
@@ -444,7 +490,7 @@ impl MpvSession {
             for arg in &extra_args {
                 cmd.arg(arg);
             }
-            cmd.arg("--idle=yes")
+            cmd.arg(if standalone { "--idle=once" } else { "--idle=yes" })
                 .arg("--force-window=no")
                 .arg("--keep-open=no")
                 .arg("--ytdl=no")
@@ -617,6 +663,7 @@ impl MpvSession {
             let running_read = running_for_task.clone();
             let proc_cleanup = proc_for_task.clone();
             let dir_cleanup = ipc_dir_for_task.clone();
+            let detached_cleanup = detached_for_task.clone();
             let ev_tx = event_sender.clone();
             let ready_for_read = bridge_ready;
             let notify_for_read = bridge_notify;
@@ -878,7 +925,7 @@ impl MpvSession {
                         let _ = c.try_wait();
                     }
                 }
-                let _ = std::fs::remove_dir_all(&dir_cleanup);
+                if !detached_cleanup.load(Ordering::SeqCst) { let _ = std::fs::remove_dir_all(&dir_cleanup); }
                 let _ = ev_tx.send(MpvEvent::ProcessExited).await;
             });
         });
@@ -891,6 +938,8 @@ impl MpvSession {
             session_seq: seq,
             process: process_slot,
             is_running,
+            detached,
+            standalone,
         })
     }
 
@@ -899,9 +948,22 @@ impl MpvSession {
     }
 
     pub fn set_default_quality(&self, quality: Quality) {
-        if let Ok(mut g) = self.default_quality.lock() {
-            *g = quality;
-        }
+        if let Ok(mut g) = self.default_quality.lock() { *g = quality; }
+        if self.standalone { self.send_json(json!({"command": ["script-message-to", "yr_bridge", "set-default-quality", quality.as_setting()]})); }
+    }
+
+    pub fn standalone(&self) -> bool { self.standalone }
+
+    /// Transfer ownership of a fully initialized MPV to the desktop. Its Lua
+    /// bridge performs per-video resolution and removes its own session files.
+    pub fn detach(&self) -> bool {
+        if !self.standalone || !self.is_alive() { return false; }
+        if let Ok(mut guard) = self.process.lock() {
+            if guard.is_none() || !self.is_alive() { return false; }
+            self.detached.store(true, Ordering::SeqCst);
+            let _ = guard.take(); // Child::drop does not kill or wait.
+            true
+        } else { false }
     }
 
     fn send_json(&self, value: serde_json::Value) {
@@ -1082,6 +1144,7 @@ impl MpvSession {
     }
 
     pub fn shutdown(&self) {
+        if self.detached.load(Ordering::SeqCst) { return; }
         self.is_running.store(false, Ordering::SeqCst);
         self.send_json(json!({"command": ["quit"]}));
         if let Ok(mut guard) = self.process.lock() {
@@ -1163,8 +1226,8 @@ mod tests {
     }
     #[test]
     fn diagnostics_script_is_gated_and_message_parser_is_whitelisted() {
-        let ordinary = bridge_script(false);
-        let diagnostic = bridge_script(true);
+        let ordinary = bridge_script(false, None);
+        let diagnostic = bridge_script(true, None);
         assert_eq!(ordinary, YR_BRIDGE_LUA);
         assert!(ordinary.contains("local yr_diagnostics = false"));
         assert!(diagnostic.contains("local yr_diagnostics = true"));
@@ -1200,7 +1263,7 @@ mod tests {
             let wave = dir.join("silence.wav");
             let m3u = dir.join("queue.m3u8");
             let payload = dir.join("queue.json");
-            std::fs::write(&script, bridge_script(enabled)).unwrap();
+            std::fs::write(&script, bridge_script(enabled, None)).unwrap();
             let data_len = 32000u32; // two seconds of mono 16-bit PCM at 8 kHz
             let mut bytes = Vec::new();
             bytes.extend_from_slice(b"RIFF"); bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
