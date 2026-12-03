@@ -327,7 +327,7 @@ impl ShortsView {
                     feedback.set_opacity(alpha.clamp(0.0, 1.0));
                 }
             });
-            let animation = adw::TimedAnimation::new(&self.feedback, 0.0, 1.0, 800, target);
+            let animation = adw::TimedAnimation::new(&self.video_overlay, 0.0, 1.0, 800, target);
             animation.set_easing(adw::Easing::Linear);
             *self.feedback_animation.borrow_mut() = Some(animation.clone());
             animation.play();
