@@ -954,6 +954,11 @@ impl MpvSession {
 
     pub fn standalone(&self) -> bool { self.standalone }
 
+    #[cfg(test)]
+    pub(crate) fn test_socket(&self) -> PathBuf { self.ipc_dir.join("mpv.sock") }
+    #[cfg(test)]
+    pub(crate) fn test_detached(&self) -> bool { self.detached.load(Ordering::SeqCst) }
+
     /// Transfer ownership of a fully initialized MPV to the desktop. Its Lua
     /// bridge performs per-video resolution and removes its own session files.
     pub fn detach(&self) -> bool {

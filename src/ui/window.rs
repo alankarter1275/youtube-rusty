@@ -2261,7 +2261,7 @@ impl MainWindow {
             if let Some(w) = weak.upgrade() {
                 if let Some(sess) = w.mpv_session.borrow().as_ref() {
                     if sess.standalone() && w.mpv_sync_gen.get() > 0 && w.mpv_acked_gen.get() != w.mpv_sync_gen.get() {
-                        w.toast_overlay.add_toast(adw::Toast::new("Wait for the MPV queue to finish loading before closing Rusty."));
+                        w.toast_overlay.add_toast(adw::Toast::new("Wait for MPV's queue to load, or stop playback before closing Rusty."));
                         return glib::Propagation::Stop;
                     }
                 }
@@ -7403,4 +7403,63 @@ mod shorts_ui_tests {
         drop(w);
         let _ = std::fs::remove_dir_all(tmp);
     }
+    #[test]
+    #[ignore = "requires Xvfb, ffmpeg, mpv and python3"]
+    fn standalone_mpv_survives_main_window_close() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixStream;
+        let tmp = std::env::temp_dir().join(format!("rusty-detach-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", tmp.join("config"));
+        std::env::set_var("XDG_CACHE_HOME", tmp.join("cache"));
+        std::env::set_var("XDG_DATA_HOME", tmp.join("data"));
+        std::env::set_var("YR_SHORTS_LOCAL_UI_TEST", "1");
+        std::env::remove_var("YOUTUBE_RUSTY_EMBEDDED_PLAYER");
+        let wave = tmp.join("fixture.wav");
+        assert!(std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "12"]).arg(&wave).status().unwrap().success());
+        let helper = tmp.join("fixture-helper");
+        std::fs::write(&helper, r#"#!/usr/bin/env python3
+import json, os
+print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title': 'Fixture', 'user_agent': '', 'referer': '', 'is_audio_only': True}))
+"#).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::env::set_var("YR_TEST_STANDALONE_HELPER", &helper);
+        std::env::set_var("YR_FIXTURE_WAVE", &wave);
+        adw::init().unwrap();
+        let app = adw::Application::builder().application_id("com.example.RustyDetachTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(None::<&gio::Cancellable>).unwrap();
+        let w = MainWindow::new(&app);
+        let mut settings = w.settings_store.load();
+        settings.standalone_mpv = true;
+        settings.external_player = "mpv --no-config --vo=null --ao=null".into();
+        w.settings_store.save(&settings);
+        *w.embedded_test_stream.borrow_mut() = Some(ResolvedPlayback {
+            primary_url: wave.to_string_lossy().into_owned(), audio_url: None, user_agent: "test".into(),
+            referer: String::new(), is_audio_only: true, duration_secs: Some(12), title: "local".into(), ytdl_json: None,
+        });
+        w.present();
+        wait_until(Duration::from_secs(10), || w.window.is_mapped());
+        // The local UI fixture suppresses network and automatic queue handoff;
+        // send a real queue to the real MPV session explicitly instead.
+        w.play_queue_from(vec![item("abcdefghijk", false)], 0, Quality::AudioOnly, false);
+        let session = w.mpv_session.borrow().as_ref().unwrap().clone();
+        let socket = session.test_socket();
+        session.load_queue(&[MpvQueueItem { video_id: "abcdefghijk".into(), title: "First".into() }], 0, true, w.mpv_sync_gen.get(), 0);
+        wait_until(Duration::from_secs(20), || w.mpv_acked_gen.get() > 0 && w.mpv_became_active.get());
+        w.window.close();
+        assert!(session.test_detached(), "window close must detach the active MPV session");
+        assert!(!w.window.is_visible());
+        let mut ipc = UnixStream::connect(&socket).expect("MPV must survive the actual window-close signal");
+        writeln!(ipc, "{}", serde_json::json!({"command":["quit"]})).unwrap();
+        let ctx = glib::MainContext::default();
+        while ctx.pending() { ctx.iteration(false); }
+        drop(session);
+        drop(w);
+        std::env::remove_var("YR_TEST_STANDALONE_HELPER");
+        std::env::remove_var("YR_FIXTURE_WAVE");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
 }
