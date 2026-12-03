@@ -286,6 +286,8 @@ impl ShortsView {
     }
     #[cfg(test)]
     pub fn channel_label(&self) -> &Label { &self.channel }
+    #[cfg(test)]
+    pub fn title_label(&self) -> &Label { &self.title }
 
     pub fn set_item(&self, video: &VideoSummary, _index: usize, _count: usize) {
         self.title.set_text(&video.title);

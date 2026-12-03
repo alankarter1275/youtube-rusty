@@ -2777,7 +2777,7 @@ impl MainWindow {
             self.shorts_view.channel_button.connect_clicked(move |_| {
                 let Some(w) = weak.upgrade() else { return };
                 let (id, name) = w.shorts_view.channel_identity();
-                if let Some(page) = w.open_channel(&id, &name) { page.select_shorts(); }
+                w.open_shorts_creator(id, name);
             });
 
             // The metadata background remains a normal video tap/swipe target;
@@ -3791,6 +3791,43 @@ impl MainWindow {
         self.shorts_view.revealer.set_reveal_child(true);
         self.update_shorts_layout();
         self.update_back_button_visibility();
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn try_open_shorts_creator(self: &Rc<Self>, id: &str, name: &str) -> bool {
+        let existing = self.open_channels.borrow().iter().find(|cp| cp.channel_id() == id).cloned();
+        if let Some(page) = existing {
+            self.dismiss_shorts_for_navigation();
+            if self.nav_view.visible_page().as_ref() != Some(&page.page) {
+                self.nav_view.pop_to_page(&page.page);
+            }
+            page.resume_textures();
+            page.select_shorts();
+            return true;
+        }
+        // Adwaita keeps a popped page's tag registered until its back
+        // transition ends. Pushing a new page with that tag would fail.
+        if self.nav_view.find_page(id).is_some() { return false; }
+        if let Some(page) = self.open_channel(id, name) { page.select_shorts(); }
+        true
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn open_shorts_creator(self: &Rc<Self>, id: String, name: String) {
+        if id.is_empty() || self.try_open_shorts_creator(&id, &name) { return; }
+        let weak = Rc::downgrade(self);
+        let seq = self.playback_seq.get();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        glib::timeout_add_local(Duration::from_millis(16), move || {
+            let Some(w) = weak.upgrade() else { return glib::ControlFlow::Break };
+            if w.playback_seq.get() != seq || !w.shorts_view.root.is_visible() { return glib::ControlFlow::Break; }
+            if w.try_open_shorts_creator(&id, &name) { return glib::ControlFlow::Break; }
+            if std::time::Instant::now() >= deadline {
+                w.toast_overlay.add_toast(adw::Toast::new("Could not open channel yet"));
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
@@ -7032,6 +7069,25 @@ mod shorts_ui_tests {
         drop(old_avatar);
         w.shorts_view.set_channel("UCfixture", "Fixture Channel", "");
         assert!(old_weak.upgrade().is_none(), "old avatar must not receive a later image");
+        // Serve an actual image locally to verify the async image loader, not
+        // only the initials fallback. No external network is needed.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let avatar_url = format!("http://{}/avatar.png", listener.local_addr().unwrap());
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(24, 24, image::Rgba([24, 80, 200, 255]))
+            .write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let bytes = png.into_inner();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
+            stream.write_all(&bytes).unwrap();
+        });
+        w.shorts_view.set_channel("UCfixture", "Fixture Channel", &avatar_url);
+        wait_until(Duration::from_secs(10), || w.shorts_view.channel_avatar().custom_image().is_some());
+        server.join().unwrap();
         let original = item("one", true);
         let mut wrong = original.clone();
         wrong.channel_id = "UCwrong".into();
@@ -7057,6 +7113,8 @@ mod shorts_ui_tests {
         assert!(page.is_shorts_selected());
         assert_eq!(w.playback_seq.get(), first_seq);
         assert!(!w.shorts_view.progress.is_visible(), "channel click must not pause playback");
+        click_widget(w.shorts_view.channel_label().upcast_ref());
+        assert_eq!(w.nav_view.navigation_stack().n_items(), 2, "reopening the visible channel must reuse its page");
         w.nav_view.pop_to_page(&w.home_page);
         wait_until(Duration::from_secs(5), || w.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some("home"));
         click_widget(w.shorts_view.channel_label().upcast_ref());
@@ -7066,6 +7124,10 @@ mod shorts_ui_tests {
         assert!(!w.shorts_view.progress.is_visible());
         w.nav_view.pop_to_page(&w.home_page);
         wait_until(Duration::from_secs(5), || w.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some("home"));
+        click_widget(w.shorts_view.title_label().upcast_ref());
+        wait_until(Duration::from_secs(10), || w.shorts_view.progress.is_visible());
+        click_at(vx, vy, "1");
+        wait_until(Duration::from_secs(10), || !w.shorts_view.progress.is_visible());
 
         click_at(vx, vy, "1");
         wait_until(Duration::from_secs(10), || w.shorts_view.progress.is_visible());
