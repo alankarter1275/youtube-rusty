@@ -67,7 +67,8 @@ before closing may not finish transferring. Keep Rusty open if you need the full
 remote playlist or live queue editing. The experiment doesn't guarantee every
 MPV script or custom player command is compatible. Its temporary session files
 are removed on normal MPV exit; a crash or forced kill can leave them under
-`$XDG_RUNTIME_DIR` (or `/tmp`).
+`$XDG_RUNTIME_DIR` (or `/tmp`); an interrupted resolver may also leave a
+private temporary cache directory under `/tmp`.
 
 ### Measure the temporary resolver
 

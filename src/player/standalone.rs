@@ -36,7 +36,17 @@ pub fn run(args: &[String]) {
 
 fn resolve(id: String, quality: Quality, format: &str) -> Value {
     // Isolate RustyPipe's storage from the UI and concurrent helper processes.
-    let root = std::env::temp_dir().join(format!("youtube-rusty-resolver-{}", std::process::id()));
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos()).unwrap_or(0);
+    let root = std::env::temp_dir().join(format!("youtube-rusty-resolver-{}-{nonce}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    // Exclusive creation prevents using a pre-existing directory or symlink.
+    if builder.create(&root).is_err() { return json!({"ok": false}); }
     let result = (|| {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
         let engine = Engine::new(&root);
