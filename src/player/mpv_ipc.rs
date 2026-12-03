@@ -1332,4 +1332,103 @@ mod tests {
         }
     }
 
+    // Exercises real MpvSession ownership, IPC, Lua subprocess resolution and
+    // queue progression without any network access or YouTube fixture URLs.
+    #[test]
+    #[ignore = "requires mpv and python3"]
+    fn standalone_mpv_survives_rusty_session_and_resolves_next_item() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixStream as StdUnixStream;
+        use std::time::{Duration, Instant};
+        let root = std::env::temp_dir().join(format!("yr-standalone-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let wave = root.join("silence.wav");
+        let helper = root.join("fixture-helper");
+        let calls = root.join("calls.jsonl");
+        // Four seconds of mono 16-bit PCM; allow time to detach before EOF.
+        let data_len = 64000u32;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF"); bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt "); bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&8000u32.to_le_bytes()); bytes.extend_from_slice(&16000u32.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes()); bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data"); bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(44 + data_len as usize, 0);
+        std::fs::write(&wave, bytes).unwrap();
+        std::fs::write(&helper, r#"#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ['YR_FIXTURE_CALLS'], 'a') as f:
+    f.write(json.dumps(sys.argv[1:]) + '\n')
+print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title': 'Fixture', 'user_agent': '', 'referer': '', 'is_audio_only': True}))
+"#).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::env::set_var("YR_TEST_STANDALONE_HELPER", &helper);
+        std::env::set_var("YR_FIXTURE_CALLS", &calls);
+        std::env::set_var("YR_FIXTURE_WAVE", &wave);
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let engine = Arc::new(Engine::new(&root.join("cache")));
+        let settings = AppSettings { standalone_mpv: true, external_player: "mpv --no-config --vo=null --ao=null".into(), ..AppSettings::default() };
+        let (tx, rx) = async_channel::unbounded();
+        let session = MpvSession::spawn(&runtime, engine, &settings, tx);
+        let session_dir = session.ipc_dir.clone();
+        let socket = session_dir.join("mpv.sock");
+        struct Cleanup { socket: PathBuf, root: PathBuf }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(mut stream) = StdUnixStream::connect(&self.socket) {
+                    let _ = writeln!(stream, "{}", json!({"command":["quit"]}));
+                }
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        let _cleanup = Cleanup { socket: socket.clone(), root: root.clone() };
+        session.set_default_quality(Quality::P720);
+        session.load_queue(&[
+            MpvQueueItem { video_id: "abcdefghijk".into(), title: "First".into() },
+            MpvQueueItem { video_id: "lmnopqrstuv".into(), title: "Second".into() },
+        ], 0, true, 1, 0);
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let mut loaded = false;
+        let mut synced = false;
+        while Instant::now() < deadline && !(loaded && synced) {
+            while let Ok(event) = rx.try_recv() {
+                match event { MpvEvent::Loaded => loaded = true, MpvEvent::QueueSynced(1) => synced = true,
+                    MpvEvent::Error(error) => panic!("MPV session error: {error}"), _ => {} }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(loaded && synced, "first file must load and queue must be acknowledged");
+        assert!(session.detach(), "fully initialized standalone MPV should detach");
+        drop(session);
+        drop(rx);
+        runtime.shutdown_timeout(Duration::from_secs(3));
+        // After Rusty's runtime and session are gone, the second track must use
+        // a fresh helper, retaining the selected quality.
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < deadline {
+            if std::fs::read_to_string(&calls).unwrap_or_default().lines().count() >= 2 { break; }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let records: Vec<Vec<String>> = std::fs::read_to_string(&calls).unwrap_or_default().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(records.len() >= 2, "the next video must invoke a new helper after Rusty exits: {records:?}");
+        assert_eq!(records[0][0], "--mpv-resolve");
+        assert!(records[0][1].contains("abcdefghijk"));
+        assert!(records[1][1].contains("lmnopqrstuv"));
+        assert_eq!(records[0][2], "720p");
+        assert_eq!(records[1][2], "720p");
+        let mut stream = StdUnixStream::connect(&socket).expect("MPV must remain alive after Rusty exits");
+        writeln!(stream, "{}", json!({"command":["quit"]})).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while session_dir.exists() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(50)); }
+        assert!(!session_dir.exists(), "detached MPV must clean up its private session directory on exit");
+        std::env::remove_var("YR_TEST_STANDALONE_HELPER");
+        std::env::remove_var("YR_FIXTURE_CALLS");
+        std::env::remove_var("YR_FIXTURE_WAVE");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
 }

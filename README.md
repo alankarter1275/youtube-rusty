@@ -42,6 +42,33 @@ cargo run --release
 - **`Alt + Left`**: Go back
 - **`Space`**: Pause or resume when the player card is selected
 
+## Experimental standalone external MPV (Linux)
+
+In **Preferences → Playback**, enable **Keep MPV playing after closing Rusty**,
+then start a new external playback session. When you close Rusty, MPV continues
+playing the queue it has already received and exits at the end of that queue.
+If a queue is still being handed to MPV, Rusty asks you to wait before closing.
+The default is off; disabling it restores the usual behavior on the next external
+session. In-window Shorts are unaffected.
+
+MPV starts a short-lived instance of Rusty's resolver executable for each YouTube
+video or quality switch; no Rusty window or permanent resolver process is needed.
+This uses RustyPipe, not yt-dlp, but it means additional processes and temporary
+memory use during resolution, and switching videos may take longer because the
+in-memory stream cache is not retained between helpers. Keep the Rusty executable
+available at the same path until playback ends. You may continue using MPV's own
+controls and scripts. Once Rusty closes, it cannot update history or controls,
+and reopening Rusty does not reconnect to the existing MPV.
+
+For remote playlists, Rusty normally fetches more pages as playback advances.
+After it closes, **only items already transferred to MPV can play**; later pages
+are not fetched. Adding, removing or changing the queue from Rusty immediately
+before closing may not finish transferring. Keep Rusty open if you need the full
+remote playlist or live queue editing. The experiment doesn't guarantee every
+MPV script or custom player command is compatible. Its temporary session files
+are removed on normal MPV exit; a crash or forced kill can leave them under
+`$XDG_RUNTIME_DIR` (or `/tmp`).
+
 ## Performance diagnostics
 
 Optional terminal measurements for troubleshooting are described in [docs/diagnostics.md](docs/diagnostics.md).
