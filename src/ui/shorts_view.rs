@@ -48,6 +48,7 @@ pub struct ShortsView {
     progress_animation: AnimationSlot,
     slide_animation: AnimationSlot,
     slide_layer: Fixed,
+    slide_running: Rc<Cell<bool>>,
 }
 
 impl ShortsView {
@@ -187,13 +188,14 @@ impl ShortsView {
         Self { root, revealer, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, metadata, status, feedback,
             playing: Cell::new(true), metadata_animation: Rc::new(RefCell::new(None)),
             feedback_animation: Rc::new(RefCell::new(None)), progress_animation: Rc::new(RefCell::new(None)),
-            slide_animation: Rc::new(RefCell::new(None)), slide_layer }
+            slide_animation: Rc::new(RefCell::new(None)), slide_layer, slide_running: Rc::new(Cell::new(false)) }
     }
 
-    pub fn transition_active(&self) -> bool { self.slide_layer.is_visible() }
+    pub fn transition_active(&self) -> bool { self.slide_running.get() }
 
     pub fn cancel_transition(&self) {
         stop_animation(&self.slide_animation);
+        self.slide_running.set(false);
         self.slide_layer.set_visible(false);
         while let Some(child) = self.slide_layer.first_child() { self.slide_layer.remove(&child); }
     }
@@ -245,6 +247,7 @@ impl ShortsView {
         self.slide_layer.put(&picture, 0.0, 0.0);
         self.slide_layer.put(&placeholder, 0.0, 0.0);
         self.slide_layer.set_visible(true);
+        self.slide_running.set(true);
         let layer = self.slide_layer.downgrade();
         let picture_weak = picture.downgrade();
         let placeholder_weak = placeholder.downgrade();
@@ -260,13 +263,10 @@ impl ShortsView {
         });
         let animation = adw::TimedAnimation::new(&self.slide_layer, 0.0, 1.0, 320, target);
         animation.set_easing(adw::Easing::EaseOutCubic);
-        let layer = self.slide_layer.downgrade();
-        animation.connect_done(move |_| {
-            if let Some(layer) = layer.upgrade() {
-                layer.set_visible(false);
-                while let Some(child) = layer.first_child() { layer.remove(&child); }
-            }
-        });
+        // Keep the arrived loading card in place until the next GLArea is
+        // installed, avoiding a flash of the old frame during player setup.
+        let running = self.slide_running.clone();
+        animation.connect_done(move |_| running.set(false));
         *self.slide_animation.borrow_mut() = Some(animation.clone());
         animation.play();
     }

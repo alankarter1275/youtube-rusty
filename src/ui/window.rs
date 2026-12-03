@@ -3711,15 +3711,17 @@ impl MainWindow {
     fn navigate_shorts(self: &Rc<Self>, direction: i8) {
         if self.shorts_view.transition_active() { return; }
         let before = self.player_card.current_idx();
-        let can_change = if direction > 0 { before + 1 < self.player_card.queue_len() } else { before > 0 };
-        let snapshot = if can_change { self.shorts_view.capture_outgoing() } else { None };
-        if direction > 0 { self.player_card.next_btn.emit_clicked(); }
-        else { self.player_card.prev_btn.emit_clicked(); }
-        if self.player_card.current_idx() != before && self.shorts_view.root.is_visible() {
-            if let (Some(snapshot), Some(incoming)) = (snapshot, self.player_card.current_video()) {
+        let target = if direction > 0 { before.checked_add(1).filter(|&i| i < self.player_card.queue_len()) }
+            else { before.checked_sub(1) };
+        if let Some(incoming) = target.and_then(|i| self.player_card.item_at(i)) {
+            if let Some(snapshot) = self.shorts_view.capture_outgoing() {
+                // Start the visible motion before loading/tearing down MPV;
+                // the old engine is paused and retired once the slide is done.
                 self.shorts_view.slide_to(snapshot, &incoming, direction);
             }
-        }
+        } else if direction < 0 { return; }
+        if direction > 0 { self.player_card.next_btn.emit_clicked(); }
+        else { self.player_card.prev_btn.emit_clicked(); }
     }
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
@@ -3815,13 +3817,18 @@ impl MainWindow {
 
     #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     fn start_embedded_player(self: &Rc<Self>) {
-        use crate::ui::embedded_player::{EmbeddedEvent, EmbeddedPlayer};
         let Some(video) = self.player_card.current_video() else { return };
         let seq = self.next_playback_seq();
         self.shorts_waiting_for_page.set(false);
-        // Retire the previous engine and its GLArea before making a new one.
-        // Per-item engines make late EOF/error events unambiguously stale.
-        self.retire_embedded_player();
+        // Keep only the outgoing frame visible during a slide, and silence the
+        // old engine. It is retired before the next engine is created.
+        if self.shorts_view.transition_active() {
+            if let Some(player) = self.embedded_player.borrow().as_ref() {
+                if !player.is_paused() { player.toggle_pause(); }
+            }
+        } else {
+            self.retire_embedded_player();
+        }
         if let Some(session) = self.mpv_session.borrow_mut().take() { session.shutdown(); }
         self.mpv_sync_gen.set(0);
         self.mpv_acked_gen.set(0);
@@ -3833,6 +3840,28 @@ impl MainWindow {
 
         let shorts = Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode();
         if shorts { self.show_shorts_content(&video); } else { self.show_browsing_content(); }
+        // GL/MPV initialization can block a GTK frame. Let the dock and the
+        // single-frame slide complete first, then create the next engine. A
+        // sequence check prevents a delayed start after close or replacement.
+        if shorts && (!self.shorts_view.revealer.is_child_revealed() || self.shorts_view.transition_active()) {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local(Duration::from_millis(16), move || {
+                let Some(w) = weak.upgrade() else { return glib::ControlFlow::Break };
+                if w.playback_seq.get() != seq || !w.shorts_view.root.is_visible() { return glib::ControlFlow::Break; }
+                if !w.shorts_view.revealer.is_child_revealed() || w.shorts_view.transition_active() { return glib::ControlFlow::Continue; }
+                w.initialize_embedded_player(video.clone(), seq, shorts);
+                glib::ControlFlow::Break
+            });
+        } else {
+            self.initialize_embedded_player(video, seq, shorts);
+        }
+    }
+
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
+    fn initialize_embedded_player(self: &Rc<Self>, video: VideoSummary, seq: u64, shorts: bool) {
+        use crate::ui::embedded_player::{EmbeddedEvent, EmbeddedPlayer};
+        // Per-item engines make late EOF/error events unambiguously stale.
+        self.retire_embedded_player();
         let (sender, receiver) = async_channel::unbounded();
         let hwdec = self.settings_store.load().hardware_decoding;
         let created = if shorts { EmbeddedPlayer::new_shorts(hwdec, sender) } else { EmbeddedPlayer::new(hwdec, sender) };
@@ -3889,6 +3918,7 @@ impl MainWindow {
         });
         *self.embedded_player.borrow_mut() = Some(player.clone());
         player.root.set_visible(true);
+        if shorts { self.shorts_view.cancel_transition(); }
         player.set_status("Preparing video…");
         let engine = self.engine.clone();
         let quality = self.playback_quality.get();
@@ -6880,9 +6910,7 @@ mod shorts_ui_tests {
         w.present();
         wait_until(Duration::from_secs(10), || w.window.is_mapped() && w.nav_view.width() > 300);
         let initial_nav_width = w.nav_view.width();
-        eprintln!("dock before: nav={initial_nav_width} revealer_mapped={} animations={}", w.shorts_view.revealer.is_mapped(), gtk4::Settings::default().unwrap().property::<bool>("gtk-enable-animations"));
         w.play_queue_from(vec![item("one", true), item("two", true)], 0, Quality::P360, true);
-        eprintln!("dock after: nav={} dock={} mapped={} revealed={} compact={}", w.nav_view.width(), w.shorts_view.revealer.width(), w.shorts_view.revealer.is_mapped(), w.shorts_view.revealer.is_child_revealed(), w.is_compact.get());
         let mut sizes = Vec::new();
         let mut saw_partial_dock = false;
         let ctx = glib::MainContext::default();
@@ -6899,6 +6927,7 @@ mod shorts_ui_tests {
         assert!(w.shorts_view.root.is_visible());
         assert!(w.nav_view.is_visible(), "wide browsing remains available");
         assert!(!w.queue_overlay_host.is_visible(), "no floating queue during Shorts");
+        wait_until(Duration::from_secs(10), || w.embedded_player.borrow().is_some());
         assert_eq!(w.embedded_player.borrow().as_ref().unwrap().root.parent().as_ref(), Some(w.shorts_view.video_slot.upcast_ref()));
         wait_until(Duration::from_secs(20), || w.mpv_pos.get() > 1.2);
         wait_until(Duration::from_secs(20), || w.mpv_pos.get() < 0.5);
