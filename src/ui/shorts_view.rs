@@ -192,6 +192,12 @@ impl ShortsView {
     }
 
     pub fn transition_active(&self) -> bool { self.slide_running.get() }
+    #[cfg(test)]
+    pub fn feedback_opacity(&self) -> f64 { self.feedback.opacity() }
+    #[cfg(test)]
+    pub fn outgoing_offset(&self) -> Option<f64> {
+        self.slide_layer.first_child().map(|child| self.slide_layer.child_position(&child).1)
+    }
 
     pub fn cancel_transition(&self) {
         stop_animation(&self.slide_animation);
@@ -261,7 +267,9 @@ impl ShortsView {
             layer.move_(&picture, 0.0, -dir * height as f64 * value);
             layer.move_(&placeholder, 0.0, dir * height as f64 * (1.0 - value));
         });
-        let animation = adw::TimedAnimation::new(&self.slide_layer, 0.0, 1.0, 320, target);
+        // The overlay is already mapped; a freshly shown layer may not map
+        // until the next frame, which would otherwise skip the animation.
+        let animation = adw::TimedAnimation::new(&self.video_overlay, 0.0, 1.0, 320, target);
         animation.set_easing(adw::Easing::EaseOutCubic);
         // Keep the arrived loading card in place until the next GLArea is
         // installed, avoiding a flash of the old frame during player setup.

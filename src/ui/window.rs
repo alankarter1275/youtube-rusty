@@ -6950,6 +6950,15 @@ mod shorts_ui_tests {
         click_at(vx, vy, "1");
         wait_until(Duration::from_secs(10), || w.shorts_view.progress.is_visible());
         assert!(w.shorts_view.progress.is_sensitive());
+        wait_until(Duration::from_secs(2), || w.shorts_view.feedback_opacity() > 0.8);
+        let held_until = Instant::now() + Duration::from_millis(200);
+        let ctx = glib::MainContext::default();
+        while Instant::now() < held_until {
+            while ctx.pending() { ctx.iteration(false); }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(w.shorts_view.feedback_opacity() > 0.7, "pause feedback should hold before fading");
+        wait_until(Duration::from_secs(2), || w.shorts_view.feedback_opacity() < 0.01);
         wait_until(Duration::from_secs(10), || w.shorts_view.progress.width() > 100 && w.shorts_view.progress.height() > 0);
         let seek = w.shorts_view.progress.compute_bounds(&w.window).unwrap();
         let sy = (seek.y() + seek.height() / 2.0) as i32;
@@ -6977,10 +6986,16 @@ mod shorts_ui_tests {
         assert!(nav.width() > 300.0, "browsing must have usable width");
         click_at((nav.x() + nav.width() / 2.0) as i32, (nav.y() + nav.height() / 2.0) as i32, "5");
         assert_eq!(w.player_card.current_idx(), 0, "scrolling the browsing area must not change Shorts");
-        assert!(w.shorts_view.capture_outgoing().is_some(), "rendered frame must be available for slide");
+        let frame = w.shorts_view.capture_outgoing().expect("rendered frame must be available for slide");
+        let stride = frame.width() as usize * 4;
+        let mut pixels = vec![0; stride * frame.height() as usize];
+        frame.download(&mut pixels, stride);
+        let center = (frame.height() as usize / 2) * stride + (frame.width() as usize / 2) * 4;
+        assert!(pixels[center] > 80 && pixels[center] > pixels[center + 2] * 2, "captured slide frame must include the blue GL video: {:?}", &pixels[center..center+4]);
         click_at(vx, vy, "5");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 1);
         assert!(w.shorts_view.transition_active(), "next Short should slide into view");
+        wait_until(Duration::from_secs(2), || w.shorts_view.outgoing_offset().map_or(false, |offset| offset < -5.0));
         w.navigate_shorts(-1);
         assert_eq!(w.player_card.current_idx(), 1, "a transition cannot be interrupted by another scroll");
         wait_until(Duration::from_secs(5), || !w.shorts_view.transition_active());
@@ -6988,6 +7003,7 @@ mod shorts_ui_tests {
         click_at(vx, vy, "4");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 0);
         assert!(w.shorts_view.transition_active(), "previous Short should slide in the opposite direction");
+        wait_until(Duration::from_secs(2), || w.shorts_view.outgoing_offset().map_or(false, |offset| offset > 5.0));
 
         // Adding a non-Short switches the mixed queue to external MPV.
         w.queue_video(item("long-added", false));
@@ -7038,6 +7054,7 @@ mod shorts_ui_tests {
         w.player_card.play_pause_btn.emit_clicked();
         wait_until(Duration::from_secs(10), || w.shorts_view.progress.is_visible());
         assert!((w.shorts_view.progress.opacity() - 1.0).abs() < 0.01);
+        assert!(w.shorts_view.feedback_opacity() < 0.01, "feedback animation is skipped with reduced motion");
         w.shorts_view.close.emit_clicked();
         assert!(!w.shorts_view.revealer.reveals_child());
         assert!(w.embedded_player.borrow().is_none());
