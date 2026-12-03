@@ -3,7 +3,7 @@ use crate::backend::models::VideoSummary;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use adw::prelude::*;
-use gtk4::{Align, Box as GtkBox, Button, EventControllerMotion, Fixed, GestureClick, Image, Label, Orientation, Overlay, Picture, Revealer, Scale};
+use gtk4::{Align, Box as GtkBox, Button, EventControllerMotion, GestureClick, Image, Label, Orientation, Overlay, Revealer, Scale, Stack};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -46,10 +46,10 @@ pub struct ShortsView {
     metadata_animation: AnimationSlot,
     feedback_animation: AnimationSlot,
     progress_animation: AnimationSlot,
-    slide_animation: AnimationSlot,
-    slide_layer: Fixed,
-    outgoing_paintable: gtk4::WidgetPaintable,
-    slide_running: Rc<Cell<bool>>,
+    pub slide_stack: Stack,
+    slide_placeholder: Overlay,
+    slide_title: Label,
+    slide_channel: Label,
 }
 
 impl ShortsView {
@@ -172,115 +172,70 @@ impl ShortsView {
             fade_to(button, if button.has_focus() || hovered.get() { 1.0 } else { 0.0 }, 140, &close_animation);
         });
 
-        // Holds a single captured outgoing frame and a lightweight incoming
-        // loading card. It never owns a second video decoder or GLArea.
-        let slide_layer = Fixed::new();
-        slide_layer.set_hexpand(true);
-        slide_layer.set_vexpand(true);
-        slide_layer.set_halign(Align::Fill);
-        slide_layer.set_valign(Align::Fill);
-        slide_layer.set_can_target(false);
-        slide_layer.set_overflow(gtk4::Overflow::Hidden);
-        slide_layer.set_visible(false);
-        video_overlay.add_overlay(&slide_layer);
-
-        // Retain the last rendered node even between GTK frame invalidation
-        // and the next draw; constructing a paintable during a scroll can
-        // otherwise observe an empty/black frame.
-        let outgoing_paintable = gtk4::WidgetPaintable::new(Some(&video_overlay));
-        frame.set_child(Some(&video_overlay));
+        // GtkStack translates the existing video page and a lightweight loading
+        // page. The outgoing GLArea stays attached until the slide finishes.
+        let slide_stack = Stack::new();
+        slide_stack.set_hexpand(true);
+        slide_stack.set_vexpand(true);
+        slide_stack.set_overflow(gtk4::Overflow::Hidden);
+        slide_stack.set_transition_duration(320);
+        slide_stack.add_named(&video_overlay, Some("video"));
+        let slide_placeholder = Overlay::new();
+        slide_placeholder.add_css_class("yr-shorts-transition-placeholder");
+        let slide_status = Label::new(Some("Loading video…"));
+        slide_status.add_css_class("yr-shorts-overlay-status");
+        slide_status.set_halign(Align::Center);
+        slide_status.set_valign(Align::Center);
+        slide_placeholder.set_child(Some(&slide_status));
+        let slide_meta = GtkBox::new(Orientation::Vertical, 3);
+        slide_meta.add_css_class("yr-shorts-overlay-meta");
+        slide_meta.set_valign(Align::End);
+        let slide_channel = Label::new(None);
+        slide_channel.add_css_class("yr-shorts-overlay-channel");
+        slide_channel.set_xalign(0.0);
+        slide_channel.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let slide_title = Label::new(None);
+        slide_title.add_css_class("yr-shorts-overlay-title");
+        slide_title.set_xalign(0.0);
+        slide_title.set_wrap(true);
+        slide_title.set_lines(2);
+        slide_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        slide_meta.append(&slide_channel);
+        slide_meta.append(&slide_title);
+        slide_placeholder.add_overlay(&slide_meta);
+        slide_stack.add_named(&slide_placeholder, Some("loading"));
+        slide_stack.set_visible_child(&video_overlay);
+        frame.set_child(Some(&slide_stack));
         root.append(&frame);
         Self { root, revealer, video_slot, video_overlay, close, progress, duration: Rc::new(Cell::new(0.0)), scrubbing, title, channel, metadata, status, feedback,
             playing: Cell::new(true), metadata_animation: Rc::new(RefCell::new(None)),
             feedback_animation: Rc::new(RefCell::new(None)), progress_animation: Rc::new(RefCell::new(None)),
-            slide_animation: Rc::new(RefCell::new(None)), slide_layer, outgoing_paintable, slide_running: Rc::new(Cell::new(false)) }
+            slide_stack, slide_placeholder, slide_title, slide_channel }
     }
 
-    pub fn transition_active(&self) -> bool { self.slide_running.get() }
+    pub fn transition_active(&self) -> bool { self.slide_stack.is_transition_running() }
     #[cfg(test)]
     pub fn feedback_opacity(&self) -> f64 { self.feedback.opacity() }
-    #[cfg(test)]
-    pub fn outgoing_offset(&self) -> Option<f64> {
-        self.slide_layer.first_child().map(|child| self.slide_layer.child_position(&child).1)
-    }
 
     pub fn cancel_transition(&self) {
-        stop_animation(&self.slide_animation);
-        self.slide_running.set(false);
-        self.slide_layer.set_visible(false);
-        while let Some(child) = self.slide_layer.first_child() { self.slide_layer.remove(&child); }
+        self.slide_stack.set_transition_type(gtk4::StackTransitionType::None);
+        self.slide_stack.set_visible_child(&self.video_overlay);
     }
 
-    /// Capture just one rendered frame before the old GLArea is retired.
-    /// Failure or disabled animations simply falls back to an immediate switch.
-    pub fn capture_outgoing(&self) -> Option<gtk4::gdk::Texture> {
-        if !self.video_overlay.is_mapped() || self.video_overlay.width() <= 1 || self.video_overlay.height() <= 1
-            || !gtk4::Settings::default().map(|s| s.property::<bool>("gtk-enable-animations")).unwrap_or(false) {
-            return None;
-        }
-        let renderer = self.video_overlay.native()?.renderer()?;
-        let snapshot = gtk4::Snapshot::new();
-        self.outgoing_paintable.snapshot(&snapshot, self.video_overlay.width() as f64, self.video_overlay.height() as f64);
-        let node = snapshot.to_node()?;
-        let rect = gtk4::graphene::Rect::new(0.0, 0.0, self.video_overlay.width() as f32, self.video_overlay.height() as f32);
-        Some(renderer.render_texture(&node, Some(&rect)))
-    }
-
-    pub fn slide_to(&self, outgoing: gtk4::gdk::Texture, incoming: &VideoSummary, direction: i8) {
-        self.cancel_transition();
-        let picture = Picture::for_paintable(&outgoing);
-        picture.set_can_shrink(true);
-        picture.set_content_fit(gtk4::ContentFit::Fill);
-        let placeholder = Overlay::new();
-        placeholder.add_css_class("yr-shorts-transition-placeholder");
-        let status = Label::new(Some("Loading video…"));
-        status.add_css_class("yr-shorts-overlay-status");
-        status.set_halign(Align::Center);
-        status.set_valign(Align::Center);
-        placeholder.set_child(Some(&status));
-        let meta = GtkBox::new(Orientation::Vertical, 3);
-        meta.add_css_class("yr-shorts-overlay-meta");
-        meta.set_valign(Align::End);
-        let channel = Label::new(Some(&incoming.channel_name));
-        channel.add_css_class("yr-shorts-overlay-channel");
-        channel.set_xalign(0.0);
-        channel.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        let title = Label::new(Some(&incoming.title));
-        title.add_css_class("yr-shorts-overlay-title");
-        title.set_xalign(0.0);
-        title.set_wrap(true);
-        title.set_lines(2);
-        title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        meta.append(&channel);
-        meta.append(&title);
-        placeholder.add_overlay(&meta);
-        self.slide_layer.put(&picture, 0.0, 0.0);
-        self.slide_layer.put(&placeholder, 0.0, 0.0);
-        self.slide_layer.set_visible(true);
-        self.slide_running.set(true);
-        let layer = self.slide_layer.downgrade();
-        let picture_weak = picture.downgrade();
-        let placeholder_weak = placeholder.downgrade();
-        let dir = if direction >= 0 { 1.0 } else { -1.0 };
-        let target = adw::CallbackAnimationTarget::new(move |value| {
-            let (Some(layer), Some(picture), Some(placeholder)) = (layer.upgrade(), picture_weak.upgrade(), placeholder_weak.upgrade()) else { return };
-            let width = layer.width().max(1);
-            let height = layer.height().max(1);
-            picture.set_size_request(width, height);
-            placeholder.set_size_request(width, height);
-            layer.move_(&picture, 0.0, -dir * height as f64 * value);
-            layer.move_(&placeholder, 0.0, dir * height as f64 * (1.0 - value));
+    /// Translate the live outgoing page, not a second video engine or a
+    /// readback of its GL frame. The incoming page stays until MPV is ready.
+    pub fn slide_to(&self, incoming: &VideoSummary, direction: i8) {
+        if !self.slide_stack.is_mapped() || !gtk4::Settings::default()
+            .map(|s| s.property::<bool>("gtk-enable-animations")).unwrap_or(false) { return; }
+        self.slide_title.set_text(&incoming.title);
+        self.slide_channel.set_text(&incoming.channel_name);
+        self.slide_stack.set_transition_type(if direction > 0 {
+            gtk4::StackTransitionType::SlideUp
+        } else {
+            gtk4::StackTransitionType::SlideDown
         });
-        // The overlay is already mapped; a freshly shown layer may not map
-        // until the next frame, which would otherwise skip the animation.
-        let animation = adw::TimedAnimation::new(&self.video_overlay, 0.0, 1.0, 320, target);
-        animation.set_easing(adw::Easing::EaseOutCubic);
-        // Keep the arrived loading card in place until the next GLArea is
-        // installed, avoiding a flash of the old frame during player setup.
-        let running = self.slide_running.clone();
-        animation.connect_done(move |_| running.set(false));
-        *self.slide_animation.borrow_mut() = Some(animation.clone());
-        animation.play();
+        self.slide_stack.set_visible_child(&self.slide_placeholder);
+        if !self.transition_active() { self.cancel_transition(); }
     }
 
     pub fn set_item(&self, video: &VideoSummary, _index: usize, _count: usize) {

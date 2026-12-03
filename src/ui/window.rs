@@ -2808,7 +2808,7 @@ impl MainWindow {
                 }
                 glib::Propagation::Stop
             });
-            self.shorts_view.video_overlay.add_controller(scroll);
+            self.shorts_view.slide_stack.add_controller(scroll);
 
             let keys = EventControllerKey::new();
             let weak = Rc::downgrade(self);
@@ -3714,11 +3714,9 @@ impl MainWindow {
         let target = if direction > 0 { before.checked_add(1).filter(|&i| i < self.player_card.queue_len()) }
             else { before.checked_sub(1) };
         if let Some(incoming) = target.and_then(|i| self.player_card.item_at(i)) {
-            if let Some(snapshot) = self.shorts_view.capture_outgoing() {
-                // Start the visible motion before loading/tearing down MPV;
-                // the old engine is paused and retired once the slide is done.
-                self.shorts_view.slide_to(snapshot, &incoming, direction);
-            }
+            // Start visual motion first. MPV stays paused and attached until
+            // the old page has slid away; no GL frame readback is necessary.
+            self.shorts_view.slide_to(&incoming, direction);
         } else if direction < 0 { return; }
         if direction > 0 { self.player_card.next_btn.emit_clicked(); }
         else { self.player_card.prev_btn.emit_clicked(); }
@@ -3820,8 +3818,8 @@ impl MainWindow {
         let Some(video) = self.player_card.current_video() else { return };
         let seq = self.next_playback_seq();
         self.shorts_waiting_for_page.set(false);
-        // Keep only the outgoing frame visible during a slide, and silence the
-        // old engine. It is retired before the next engine is created.
+        // Keep the outgoing page visible during a slide, and silence the old
+        // engine. It is retired before the next engine is created.
         if self.shorts_view.transition_active() {
             if let Some(player) = self.embedded_player.borrow().as_ref() {
                 if !player.is_paused() { player.toggle_pause(); }
@@ -3841,7 +3839,7 @@ impl MainWindow {
         let shorts = Self::shorts_experiment_enabled() && self.player_card.is_shorts_mode();
         if shorts { self.show_shorts_content(&video); } else { self.show_browsing_content(); }
         // GL/MPV initialization can block a GTK frame. Let the dock and the
-        // single-frame slide complete first, then create the next engine. A
+        // vertical slide complete first, then create the next engine. A
         // sequence check prevents a delayed start after close or replacement.
         if shorts && (!self.shorts_view.revealer.is_child_revealed() || self.shorts_view.transition_active()) {
             let weak = Rc::downgrade(self);
@@ -6986,22 +6984,10 @@ mod shorts_ui_tests {
         assert!(nav.width() > 300.0, "browsing must have usable width");
         click_at((nav.x() + nav.width() / 2.0) as i32, (nav.y() + nav.height() / 2.0) as i32, "5");
         assert_eq!(w.player_card.current_idx(), 0, "scrolling the browsing area must not change Shorts");
-        let frame = w.shorts_view.capture_outgoing().expect("rendered frame must be available for slide");
-        let stride = frame.width() as usize * 4;
-        let mut pixels = vec![0; stride * frame.height() as usize];
-        frame.download(&mut pixels, stride);
-        let blue_pixels = pixels.chunks_exact(4).filter(|p| p[0] > 80 && p[0] as u16 > (p[2] as u16) * 2).count();
-        if blue_pixels < 500 {
-            let path = std::env::temp_dir().join("rusty-slide-test.png");
-            frame.save_to_png(&path).unwrap();
-            let encoded = std::process::Command::new("base64").arg("-w0").arg(&path).output().unwrap();
-            eprintln!("SLIDEFRAME={} dimensions={}x{} blue={blue_pixels}", String::from_utf8_lossy(&encoded.stdout), frame.width(), frame.height());
-        }
-        assert!(blue_pixels >= 500, "captured slide frame must include the blue GL video, found {blue_pixels} blue pixels");
         click_at(vx, vy, "5");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 1);
         assert!(w.shorts_view.transition_active(), "next Short should slide into view");
-        wait_until(Duration::from_secs(2), || w.shorts_view.outgoing_offset().map_or(false, |offset| offset < -5.0));
+        assert_eq!(w.shorts_view.slide_stack.transition_type(), gtk4::StackTransitionType::SlideUp);
         w.navigate_shorts(-1);
         assert_eq!(w.player_card.current_idx(), 1, "a transition cannot be interrupted by another scroll");
         wait_until(Duration::from_secs(5), || !w.shorts_view.transition_active());
@@ -7009,13 +6995,13 @@ mod shorts_ui_tests {
         click_at(vx, vy, "4");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 0);
         assert!(w.shorts_view.transition_active(), "previous Short should slide in the opposite direction");
-        wait_until(Duration::from_secs(2), || w.shorts_view.outgoing_offset().map_or(false, |offset| offset > 5.0));
+        assert_eq!(w.shorts_view.slide_stack.transition_type(), gtk4::StackTransitionType::SlideDown);
 
         // Adding a non-Short switches the mixed queue to external MPV.
         w.queue_video(item("long-added", false));
         assert!(w.shorts_external_fallback.get());
         assert!(w.embedded_player.borrow().is_none());
-        assert!(!w.shorts_view.transition_active(), "fallback must release the outgoing frame");
+        assert!(!w.shorts_view.transition_active(), "fallback must stop the active transition");
         assert!(!w.shorts_view.root.is_visible());
         assert!(w.nav_view.is_visible());
         assert!(w.queue_overlay_host.is_visible());
