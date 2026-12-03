@@ -6907,6 +6907,14 @@ mod shorts_ui_tests {
         });
         w.present();
         wait_until(Duration::from_secs(10), || w.window.is_mapped() && w.nav_view.width() > 300);
+        // Let the initial window and GL renderer complete their first frame,
+        // as they do before a user can browse to and open a Short.
+        let settled = Instant::now() + Duration::from_millis(700);
+        let ctx = glib::MainContext::default();
+        while Instant::now() < settled {
+            for _ in 0..100 { if !ctx.pending() { break; } ctx.iteration(false); }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let initial_nav_width = w.nav_view.width();
         w.play_queue_from(vec![item("one", true), item("two", true)], 0, Quality::P360, true);
         let mut sizes = Vec::new();
@@ -7051,6 +7059,17 @@ mod shorts_ui_tests {
         assert!(!w.shorts_view.revealer.reveals_child());
         assert!(w.embedded_player.borrow().is_none());
         settings.set_property("gtk-enable-animations", animations_before);
+        w.play_queue_from(vec![item("cancel-open", true)], 0, Quality::P360, true);
+        w.shorts_view.close.emit_clicked();
+        let cancelled_at = w.playback_seq.get();
+        let deadline = Instant::now() + Duration::from_millis(550);
+        while Instant::now() < deadline {
+            for _ in 0..100 { if !ctx.pending() { break; } ctx.iteration(false); }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(w.playback_seq.get(), cancelled_at);
+        assert!(w.embedded_player.borrow().is_none(), "closing during opening must cancel the pending player");
+        assert!(!w.shorts_view.root.is_visible());
 
         w.player_card.set_queue(vec![item("long", false)], 0, false);
         assert!(!w.use_embedded_player(), "normal videos must stay external");
