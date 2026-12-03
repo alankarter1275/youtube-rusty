@@ -1,0 +1,81 @@
+[rusty-diag] t_ms=0.0 session_start clock=main_start units=ms,kib privacy=static_labels
+[rusty-diag] t_ms=2179.0 event=milestone name=activate
+[rusty-diag] t_ms=2715.3 event=span name=prepare_view_shell id=3 parent_id=0 elapsed_ms=0.0 status=finished
+[rusty-diag] t_ms=2716.8 event=span name=window_construct id=1 parent_id=0 elapsed_ms=537.8 status=finished
+[rusty-diag] t_ms=4797.8 event=milestone name=window_present_requested
+[rusty-diag] t_ms=5525.5 event=milestone name=first_frame_after_paint
+[rusty-diag] t_ms=5525.6 event=renderer backend=GskVulkanRenderer
+[rusty-diag] t_ms=5525.6 event=frame name=navigation wait_to_before_paint_ms=2085.7 paint_phase_ms=724.6
+[rusty-diag] t_ms=5525.6 event=slow_paint paint_phase_ms=724.6
+[rusty-diag] t_ms=9171.2 event=span name=prepare_view_shell id=6 parent_id=0 elapsed_ms=0.2 status=finished
+[rusty-diag] t_ms=9287.9 event=span name=history id=5 parent_id=0 elapsed_ms=116.9 status=finished
+[rusty-diag] t_ms=9507.0 event=stall status=ongoing at_least_ms=150 activity=unknown
+[rusty-diag] t_ms=9824.0 event=frame name=history wait_to_before_paint_ms=118.0 paint_phase_ms=535.0
+[rusty-diag] t_ms=9824.0 event=frame name=navigation wait_to_before_paint_ms=118.0 paint_phase_ms=535.0
+[rusty-diag] t_ms=9824.0 event=slow_paint paint_phase_ms=535.0
+[rusty-diag] t_ms=9907.4 event=stall status=ended at_least_ms=550
+[rusty-diag] t_ms=12031.5 event=milestone name=mpv_child_spawned
+[rusty-diag] t_ms=12031.5 event=mpv_queue stage=child_spawned session=1 generation=0 trace_id=0
+[rusty-diag] t_ms=12063.4 event=span name=mpv_pool_lock_wait id=12 parent_id=11 elapsed_ms=0.0 status=ok
+[rusty-diag] t_ms=12063.5 event=span name=mpv_queue_prepare_files id=13 parent_id=8 elapsed_ms=0.1 status=ok
+[rusty-diag] t_ms=12063.5 event=mpv_queue stage=enqueue_attempt session=1 generation=1 trace_id=8
+[rusty-diag] t_ms=12063.6 event=span name=mpv_queue_handoff id=8 parent_id=0 elapsed_ms=58.5 status=queue_attempted
+[rusty-diag] t_ms=12063.6 event=span name=play_queue_handoff id=7 parent_id=0 elapsed_ms=58.8 status=finished
+[rusty-diag] t_ms=12278.4 event=slow_paint paint_phase_ms=214.6
+[rusty-diag] t_ms=16545.3 event=span name=mpv_spawn_to_ipc id=9 parent_id=0 elapsed_ms=4540.1 status=ok
+[rusty-diag] t_ms=16545.3 event=mpv_queue stage=ipc_connected session=1 generation=0 trace_id=0
+[rusty-diag] t_ms=16874.9 event=milestone name=mpv_bridge_ready
+[rusty-diag] t_ms=16874.9 event=mpv_queue stage=bridge_ready session=1 generation=0 trace_id=0
+[rusty-diag] t_ms=16874.9 event=mpv_queue stage=write_started session=1 generation=1 trace_id=8
+[rusty-diag] t_ms=16874.9 event=mpv_queue stage=write_flushed session=1 generation=1 trace_id=8
+[rusty-diag] t_ms=16875.6 event=mpv_queue stage=bridge_queue_received session=1 generation=1 trace_id=0
+[rusty-diag] t_ms=19828.1 event=mpv_queue stage=bridge_before_loadlist session=1 generation=1 trace_id=0
+[rusty-diag] t_ms=19830.8 event=mpv_queue stage=bridge_after_loadlist session=1 generation=1 trace_id=0
+[rusty-diag] t_ms=19830.8 event=mpv_queue stage=bridge_queue_synced session=1 generation=1 trace_id=0
+[rusty-diag] t_ms=19996.2 event=span name=prepare_view_shell id=16 parent_id=0 elapsed_ms=0.1 status=finished
+[rusty-diag] t_ms=20022.4 event=stall status=ongoing at_least_ms=150 activity=history activity_ms=26.3
+[rusty-diag] t_ms=20057.1 event=span name=history id=15 parent_id=0 elapsed_ms=61.0 status=finished
+[rusty-diag] t_ms=20120.5 event=frame name=history wait_to_before_paint_ms=0.0 paint_phase_ms=255.4
+[rusty-diag] t_ms=20120.5 event=frame name=navigation wait_to_before_paint_ms=0.0 paint_phase_ms=255.4
+[rusty-diag] t_ms=20120.5 event=slow_paint paint_phase_ms=255.4
+[rusty-diag] t_ms=20122.5 event=stall status=ended at_least_ms=250
+[rusty-diag] t_ms=20295.7 event=milestone name=mpv_start_file
+[rusty-diag] t_ms=20295.8 event=mpv_queue stage=start_file session=1 generation=0 trace_id=0
+[rusty-diag] t_ms=20322.7 event=stall status=ongoing at_least_ms=150 activity=unknown
+[rusty-diag] t_ms=20436.5 event=slow_paint paint_phase_ms=314.9
+[rusty-diag] t_ms=20522.9 event=stall status=ended at_least_ms=350
+[rusty-diag] t_ms=27810.4 event=span name=mpv_fetch_visionos_app id=14 parent_id=11 elapsed_ms=15747.0 status=error
+[rusty-diag] t_ms=34798.4 event=images textures_cached=6 compressed_bytes=200260 inflight=58 ready=0 texture_hits=6 compressed_hits=0 disk_hits=5 network_attempts=8 coalesced=58 decodes=6 delivered=9 decode_us_total=94381 network_us_total=58785168 disk_us_total=725231
+[rusty-diag] t_ms=34798.6 event=ui view=history mounted_cards=66 video_items=0 search_items=0 picture_refs=65 avatar_refs=0 channel_pages=0 attribution_cache_entries=0 attribution_active=0 attribution_started_total=0 attribution_cache_hits_total=0
+[rusty-diag] t_ms=34850.9 event=process rss_kib=113844 peak_kib=117552 rss_anon_kib=44120 rss_file_kib=69616 threads=16 cpu_ticks_total=380 io_read_bytes_total=123404288 io_write_bytes_total=94208
+[rusty-diag] t_ms=34851.1 event=mpv_process rss_kib=142472 peak_kib=146080 scope=launched_child_only
+[rusty-diag] t_ms=39755.6 event=span name=mpv_fetch_visionos_safari id=20 parent_id=11 elapsed_ms=11945.1 status=ok
+[rusty-diag] t_ms=44435.1 event=slow_paint paint_phase_ms=84.9
+[rusty-diag] t_ms=46756.6 event=span name=mpv_probe_visionos_safari id=21 parent_id=11 elapsed_ms=7001.0 status=unavailable
+[rusty-diag] t_ms=46756.7 event=span name=mpv_fetch_tv id=22 parent_id=11 elapsed_ms=0.0 status=error
+[rusty-diag] t_ms=46756.7 event=span name=mpv_fetch_desktop id=23 parent_id=11 elapsed_ms=0.0 status=error
+[rusty-diag] t_ms=46756.7 event=span name=mpv_pool_get id=11 parent_id=10 elapsed_ms=34693.3 status=error
+[rusty-diag] t_ms=46756.7 event=span name=mpv_current_prefetch id=10 parent_id=8 elapsed_ms=34693.4 status=error_or_empty
+[rusty-diag] t_ms=46756.8 event=span name=mpv_pool_lock_wait id=19 parent_id=18 elapsed_ms=26418.8 status=ok
+[rusty-diag] t_ms=50096.6 event=span name=trending_backend id=4 parent_id=2 elapsed_ms=47379.7 status=error
+[rusty-diag] t_ms=50096.9 event=span name=trending_action id=2 parent_id=0 elapsed_ms=47381.6 status=stale
+[rusty-diag] t_ms=56758.8 event=span name=mpv_fetch_visionos_app id=24 parent_id=18 elapsed_ms=10002.0 status=error
+[rusty-diag] t_ms=59407.3 event=span name=mpv_fetch_visionos_safari id=25 parent_id=18 elapsed_ms=2648.5 status=ok
+[rusty-diag] t_ms=64798.5 event=images textures_cached=8 compressed_bytes=258162 inflight=51 ready=0 texture_hits=9 compressed_hits=0 disk_hits=5 network_attempts=15 coalesced=58 decodes=8 delivered=16 decode_us_total=145437 network_us_total=171211807 disk_us_total=755507
+[rusty-diag] t_ms=64798.6 event=ui view=history mounted_cards=66 video_items=0 search_items=0 picture_refs=65 avatar_refs=0 channel_pages=0 attribution_cache_entries=0 attribution_active=0 attribution_started_total=0 attribution_cache_hits_total=0
+[rusty-diag] t_ms=64906.6 event=process rss_kib=115496 peak_kib=119188 rss_anon_kib=45416 rss_file_kib=69972 threads=16 cpu_ticks_total=509 io_read_bytes_total=123662336 io_write_bytes_total=155648
+[rusty-diag] t_ms=64906.7 event=mpv_process rss_kib=148140 peak_kib=148140 scope=launched_child_only
+[rusty-diag] t_ms=66408.8 event=span name=mpv_probe_visionos_safari id=26 parent_id=18 elapsed_ms=7001.4 status=unavailable
+[rusty-diag] t_ms=66408.8 event=span name=mpv_fetch_tv id=27 parent_id=18 elapsed_ms=0.0 status=error
+[rusty-diag] t_ms=66408.9 event=span name=mpv_fetch_desktop id=28 parent_id=18 elapsed_ms=0.0 status=error
+[rusty-diag] t_ms=66408.9 event=span name=mpv_pool_get id=18 parent_id=17 elapsed_ms=46070.9 status=error
+[rusty-diag] t_ms=66408.9 event=mpv_stream_choice trace_id=17 requested=360p selected=unavailable override_present=true
+[rusty-diag] t_ms=66409.0 event=span name=mpv_resolve_stream id=17 parent_id=0 elapsed_ms=46071.0 status=error
+[rusty-diag] t_ms=70110.8 event=span name=prepare_view_shell id=30 parent_id=0 elapsed_ms=0.4 status=finished
+[rusty-diag] t_ms=70264.3 event=span name=history id=29 parent_id=0 elapsed_ms=153.9 status=finished
+[rusty-diag] t_ms=70316.4 event=stall status=ongoing at_least_ms=150 activity=unknown
+[rusty-diag] t_ms=70331.3 event=frame name=history wait_to_before_paint_ms=0.0 paint_phase_ms=267.3
+[rusty-diag] t_ms=70331.4 event=frame name=navigation wait_to_before_paint_ms=0.0 paint_phase_ms=267.3
+[rusty-diag] t_ms=70331.4 event=slow_paint paint_phase_ms=267.3
+[rusty-diag] t_ms=70416.5 event=stall status=ended at_least_ms=250
+[rusty-diag] t_ms=70549.3 event=slow_paint paint_phase_ms=217.1
