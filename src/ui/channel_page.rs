@@ -1388,8 +1388,9 @@ impl ChannelPage {
         &self.channel_id
     }
 
+    #[cfg(all(feature = "embedded-player", target_os = "linux"))]
     pub fn select_shorts(&self) { self.tab_shorts.set_active(true); }
-    #[cfg(test)]
+    #[cfg(all(test, feature = "embedded-player", target_os = "linux"))]
     pub fn is_shorts_selected(&self) -> bool { self.active_tab.get() == ChannelTab::Shorts }
 
     pub fn reload(self: &Rc<Self>) {
