@@ -7045,6 +7045,7 @@ mod shorts_ui_tests {
         // Exercise both halves of the actual channel button with X11 pointer
         // events. Wide navigation must not pause or stop the current Short.
         let click_widget = |widget: &gtk4::Widget| {
+            wait_until(Duration::from_secs(5), || widget.width() > 1 && widget.height() > 1);
             let rect = widget.compute_bounds(&w.window).unwrap();
             assert!(rect.width() > 1.0 && rect.height() > 1.0);
             click_at((rect.x() + rect.width() / 2.0) as i32, (rect.y() + rect.height() / 2.0) as i32, "1");
