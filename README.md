@@ -69,6 +69,14 @@ MPV script or custom player command is compatible. Its temporary session files
 are removed on normal MPV exit; a crash or forced kill can leave them under
 `$XDG_RUNTIME_DIR` (or `/tmp`).
 
+### Measure the temporary resolver
+
+After `cargo build --release`, run `python3 tests/measure_standalone_resolver.py`
+and enter a public video URL. Share only the summary block, not the terminal's
+input echo. The one-shot report measures resolver peak RSS/PSS and elapsed time;
+it does not measure MPV, the full app, or playback smoothness. Results vary with
+network, cache and video, and sampling can miss short peaks.
+
 ## Performance diagnostics
 
 Optional terminal measurements for troubleshooting are described in [docs/diagnostics.md](docs/diagnostics.md).
