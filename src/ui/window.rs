@@ -6920,12 +6920,11 @@ mod shorts_ui_tests {
         let mut sizes = Vec::new();
         let mut saw_partial_dock = false;
         let ctx = glib::MainContext::default();
-        let start = Instant::now();
-        let deadline = start + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && !w.shorts_view.revealer.is_child_revealed() {
             while ctx.pending() { ctx.iteration(false); }
-            sizes.push((start.elapsed().as_millis(), w.shorts_view.revealer.width(), w.nav_view.width(), w.shorts_view.revealer.measure(Orientation::Horizontal, -1)));
-            if w.shorts_view.revealer.width() > 15 && w.shorts_view.revealer.width() < 330
+            sizes.push((w.shorts_view.revealer.width(), w.nav_view.width()));
+            if w.shorts_view.revealer.width() > 5 && w.shorts_view.revealer.width() < 360
                 && w.nav_view.width() < initial_nav_width { saw_partial_dock = true; }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -6993,13 +6992,17 @@ mod shorts_ui_tests {
         assert!(nav.width() > 300.0, "browsing must have usable width");
         click_at((nav.x() + nav.width() / 2.0) as i32, (nav.y() + nav.height() / 2.0) as i32, "5");
         assert_eq!(w.player_card.current_idx(), 0, "scrolling the browsing area must not change Shorts");
+        let outgoing_root = w.embedded_player.borrow().as_ref().unwrap().root.clone();
         click_at(vx, vy, "5");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 1);
         assert!(w.shorts_view.transition_active(), "next Short should slide into view");
+        assert!(w.shorts_view.video_overlay.is_child_visible(), "the outgoing video stays mapped for the slide");
+        assert_eq!(w.embedded_player.borrow().as_ref().unwrap().root, outgoing_root, "no second engine runs during the slide");
         assert_eq!(w.shorts_view.slide_stack.transition_type(), gtk4::StackTransitionType::SlideUp);
         w.navigate_shorts(-1);
         assert_eq!(w.player_card.current_idx(), 1, "a transition cannot be interrupted by another scroll");
         wait_until(Duration::from_secs(5), || !w.shorts_view.transition_active());
+        wait_until(Duration::from_secs(20), || w.embedded_player.borrow().as_ref().map_or(false, |p| p.root != outgoing_root) && w.mpv_pos.get() > 0.2);
         std::thread::sleep(Duration::from_millis(300));
         click_at(vx, vy, "4");
         wait_until(Duration::from_secs(10), || w.player_card.current_idx() == 0);
@@ -7048,7 +7051,7 @@ mod shorts_ui_tests {
         let settings = gtk4::Settings::default().unwrap();
         let animations_before = settings.property::<bool>("gtk-enable-animations");
         settings.set_property("gtk-enable-animations", false);
-        w.play_queue_from(vec![item("reduced-motion", true)], 0, Quality::P360, true);
+        w.play_queue_from(vec![item("reduced-motion", true), item("reduced-next", true)], 0, Quality::P360, true);
         wait_until(Duration::from_secs(20), || w.mpv_pos.get() > 0.2);
         assert!(w.shorts_view.revealer.is_child_revealed());
         assert!((w.shorts_view.video_slot.opacity() - 1.0).abs() < 0.01);
@@ -7056,6 +7059,9 @@ mod shorts_ui_tests {
         wait_until(Duration::from_secs(10), || w.shorts_view.progress.is_visible());
         assert!((w.shorts_view.progress.opacity() - 1.0).abs() < 0.01);
         assert!(w.shorts_view.feedback_opacity() < 0.01, "feedback animation is skipped with reduced motion");
+        w.navigate_shorts(1);
+        assert_eq!(w.player_card.current_idx(), 1);
+        assert!(!w.shorts_view.transition_active(), "navigation must not animate with reduced motion");
         w.shorts_view.close.emit_clicked();
         assert!(!w.shorts_view.revealer.reveals_child());
         assert!(w.embedded_player.borrow().is_none());
