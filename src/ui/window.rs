@@ -6920,10 +6920,11 @@ mod shorts_ui_tests {
         let mut sizes = Vec::new();
         let mut saw_partial_dock = false;
         let ctx = glib::MainContext::default();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(3);
         while Instant::now() < deadline && !w.shorts_view.revealer.is_child_revealed() {
             while ctx.pending() { ctx.iteration(false); }
-            sizes.push((w.shorts_view.revealer.width(), w.nav_view.width()));
+            sizes.push((start.elapsed().as_millis(), w.shorts_view.revealer.width(), w.nav_view.width(), w.shorts_view.revealer.measure(Orientation::Horizontal, -1)));
             if w.shorts_view.revealer.width() > 15 && w.shorts_view.revealer.width() < 330
                 && w.nav_view.width() < initial_nav_width { saw_partial_dock = true; }
             std::thread::sleep(Duration::from_millis(5));
