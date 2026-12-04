@@ -4689,6 +4689,44 @@ impl MainWindow {
         if channel_id.is_empty() {
             return None;
         }
+        // Reuse an existing channel on the navigation stack, regardless of
+        // which UI entry point opened it. Adwaita requires unique page tags.
+        let existing = self.open_channels.borrow().iter().find(|cp| cp.channel_id() == channel_id).cloned();
+        if let Some(page) = existing {
+            self.defocus_search_bar();
+            if self.nav_view.visible_page().as_ref() != Some(&page.page) {
+                self.nav_view.pop_to_page(&page.page);
+            }
+            page.resume_textures();
+            return Some(page);
+        }
+        // A popped page stays registered during its back animation. Wait for
+        // the tag to disappear rather than attempting a duplicate push. Cancel
+        // if the user navigates elsewhere while waiting.
+        if self.nav_view.find_page(channel_id).is_some() {
+            let weak = Rc::downgrade(self);
+            let id = channel_id.to_string();
+            let name = channel_name.to_string();
+            let origin = self.nav_view.visible_page();
+            let view = self.active_view.borrow().clone();
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            glib::timeout_add_local(Duration::from_millis(16), move || {
+                let Some(w) = weak.upgrade() else { return glib::ControlFlow::Break };
+                if w.nav_view.visible_page() != origin || *w.active_view.borrow() != view {
+                    return glib::ControlFlow::Break;
+                }
+                if w.nav_view.find_page(&id).is_none() {
+                    w.open_channel(&id, &name);
+                    return glib::ControlFlow::Break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    w.toast_overlay.add_toast(adw::Toast::new("Could not open channel yet"));
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+            return None;
+        }
         self.defocus_search_bar();
         self.suspend_home_textures();
         for existing_cp in self.open_channels.borrow().iter() {
@@ -7459,6 +7497,45 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         drop(w);
         std::env::remove_var("YR_TEST_STANDALONE_HELPER");
         std::env::remove_var("YR_FIXTURE_WAVE");
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    #[ignore = "requires Xvfb"]
+    fn channel_navigation_reuses_pages_and_handles_back_transition() {
+        let tmp = std::env::temp_dir().join(format!("rusty-channel-nav-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", tmp.join("config"));
+        std::env::set_var("XDG_CACHE_HOME", tmp.join("cache"));
+        std::env::set_var("XDG_DATA_HOME", tmp.join("data"));
+        std::env::set_var("YR_SHORTS_LOCAL_UI_TEST", "1");
+        adw::init().unwrap();
+        let app = adw::Application::builder().application_id("com.example.RustyChannelNavTest")
+            .flags(gio::ApplicationFlags::NON_UNIQUE).build();
+        app.register(None::<&gio::Cancellable>).unwrap();
+        let w = MainWindow::new(&app);
+        w.present();
+        wait_until(Duration::from_secs(10), || w.window.is_mapped());
+        let first = w.open_channel("UCfixtureA", "A").unwrap();
+        let again = w.open_channel("UCfixtureA", "A").unwrap();
+        assert!(Rc::ptr_eq(&first, &again));
+        assert_eq!(w.nav_view.navigation_stack().n_items(), 2);
+        w.open_channel("UCfixtureB", "B").unwrap();
+        assert_eq!(w.nav_view.navigation_stack().n_items(), 3);
+        let back = w.open_channel("UCfixtureA", "A").unwrap();
+        assert!(Rc::ptr_eq(&first, &back));
+        assert_eq!(w.nav_view.visible_page().as_ref(), Some(&first.page));
+        assert_eq!(w.nav_view.navigation_stack().n_items(), 2);
+        w.nav_view.pop_to_page(&w.home_page);
+        assert_eq!(w.nav_view.visible_page().as_ref(), Some(&w.home_page));
+        // Reopen immediately: the old tag may still exist during transition.
+        w.open_channel("UCfixtureA", "A");
+        wait_until(Duration::from_secs(10), || w.nav_view.visible_page().and_then(|p| p.tag()).as_deref() == Some("UCfixtureA"));
+        assert_eq!(w.nav_view.navigation_stack().n_items(), 2);
+        w.window.close();
+        let ctx = glib::MainContext::default();
+        while ctx.pending() { ctx.iteration(false); }
+        drop(w);
         let _ = std::fs::remove_dir_all(tmp);
     }
 
