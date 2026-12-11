@@ -1487,4 +1487,80 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    #[ignore = "requires mpv, ffmpeg and python3"]
+    fn standalone_handoff_during_inflight_resolve() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+        let root = std::env::temp_dir().join(format!("yr-handoff-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let wave = root.join("sound.wav");
+        assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "8"]).arg(&wave).status().unwrap().success());
+        let helper = root.join("helper");
+        let called = root.join("called");
+        std::fs::write(&helper, r#"#!/usr/bin/env python3
+import json, os, time
+with open(os.environ['YR_FIXTURE_CALLS'], 'w') as f: f.write('called')
+time.sleep(1)
+print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title': 'Fixture', 'user_agent': '', 'referer': '', 'is_audio_only': True}))
+"#).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::env::set_var("YR_TEST_STANDALONE_HELPER", &helper);
+        std::env::set_var("YR_FIXTURE_WAVE", &wave);
+        std::env::set_var("YR_FIXTURE_CALLS", &called);
+        std::env::set_var("YR_TEST_HOST_RESOLVER_WAVE", &wave);
+        std::env::set_var("YR_TEST_HOST_RESOLVER_DELAY_MS", "10000");
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        let settings = AppSettings { standalone_mpv: true, external_player: "mpv --no-config --vo=null --ao=null".into(), ..AppSettings::default() };
+        let session = MpvSession::spawn(&runtime, Arc::new(Engine::new(&root.join("cache"))), &settings, tx);
+        let socket = session.ipc_dir.join("mpv.sock");
+        struct Cleanup(PathBuf, PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) {
+            if let Ok(mut s) = UnixStream::connect(&self.0) { let _ = writeln!(s, "{}", json!({"command":["quit"]})); }
+            let _ = std::fs::remove_dir_all(&self.1);
+        }}
+        let _cleanup = Cleanup(socket.clone(), root.clone());
+        session.load_queue(&[MpvQueueItem { video_id: "abcdefghijk".into(), title: "Fixture".into() }], 0, true, 1, 0);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut started = false;
+        let mut synced = false;
+        while Instant::now() < deadline && !(started && synced) {
+            while let Ok(event) = rx.try_recv() {
+                match event { MpvEvent::Loading => started = true, MpvEvent::QueueSynced(1) => synced = true,
+                    MpvEvent::Loaded => panic!("host resolver should still be pending"),
+                    MpvEvent::Error(error) => panic!("MPV error: {error}"), _ => {} }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(started && synced);
+        assert!(!called.exists());
+        session.prepare_detach();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.handoff_ready() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(10)); }
+        assert!(session.handoff_ready());
+        assert!(session.detach());
+        drop(session); drop(rx);
+        runtime.shutdown_timeout(Duration::from_millis(100));
+        let mut ipc = UnixStream::connect(&socket).unwrap();
+        ipc.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let mut reader = BufReader::new(ipc.try_clone().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut playing = false;
+        while Instant::now() < deadline && !playing {
+            writeln!(ipc, "{}", json!({"command":["get_property", "time-pos"], "request_id":77})).unwrap();
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                    playing = v["request_id"] == 77 && v["data"].as_f64().is_some();
+                }
+            }
+        }
+        assert!(called.exists(), "handoff must restart the pending request with the helper");
+        assert!(playing, "MPV must load and play the pending video after Rusty's runtime exits");
+        for key in ["YR_TEST_STANDALONE_HELPER", "YR_FIXTURE_WAVE", "YR_FIXTURE_CALLS", "YR_TEST_HOST_RESOLVER_WAVE", "YR_TEST_HOST_RESOLVER_DELAY_MS"] { std::env::remove_var(key); }
+    }
+
 }

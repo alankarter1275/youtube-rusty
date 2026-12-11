@@ -77,6 +77,7 @@ jobs:
               ("Standalone measurement privacy", ["python3", "tests/test_standalone_measure.py"]),
               ("Standalone resolver rejects invalid input", ["cargo", "run", "-q", "--locked", "--", "--mpv-resolve", "not-a-video", "360p", ""]),
               ("Standalone resolver headless CLI", ["python3", "tests/test_standalone_helper_cli.py"]),
+              ("Standalone MPV handoff during resolve", ["cargo", "test", "-q", "--locked", "standalone_handoff_during_inflight_resolve", "--", "--ignored", "--nocapture"]),
               ("Standalone MPV survives Rusty and advances", ["cargo", "test", "-q", "--locked", "standalone_mpv_survives_rusty_session_and_resolves_next_item", "--", "--ignored", "--nocapture"]),
               ("MPV diagnostic bridge", ["cargo", "test", "-q", "--locked", "mpv_bridge_local_playback", "--", "--ignored", "--nocapture"]),
               ("GTK card lifetime probe", ["xvfb-run", "-a", "env", "GTK_A11Y=none", "GSK_RENDERER=cairo", "cargo", "test", "-q", "--locked", "inspect_real_card_lifetimes", "--", "--ignored", "--nocapture"]),
