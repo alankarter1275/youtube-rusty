@@ -51,7 +51,9 @@ If a queue is still being handed to MPV, Rusty asks you to wait before closing.
 The default is off; disabling it restores the usual behavior on the next external
 session. In-window Shorts are unaffected.
 
-MPV starts a short-lived instance of Rusty's resolver executable for each YouTube
+While Rusty's window is open, its existing resolver and in-memory cache handle
+MPV's requests. On close, Rusty hands resolution over to MPV, which starts a
+short-lived instance of Rusty's resolver executable for each subsequent YouTube
 video or quality switch; no Rusty window or permanent resolver process is needed.
 This uses RustyPipe, not yt-dlp, but it means additional processes and temporary
 memory use during resolution, and switching videos may take longer because the

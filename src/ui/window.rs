@@ -184,6 +184,7 @@ pub struct MainWindow {
     playback_seq: Cell<u64>,
     mpv_sync_gen: Cell<u64>,
     mpv_acked_gen: Cell<u64>,
+    mpv_close_waiting: Cell<bool>,
     queue_continuation: RefCell<Option<QueueContinuation>>,
     queue_cont_fetching: Cell<bool>,
     queue_epoch: Cell<u64>,
@@ -840,6 +841,7 @@ impl MainWindow {
             playback_seq: Cell::new(0),
             mpv_sync_gen: Cell::new(0),
             mpv_acked_gen: Cell::new(0),
+            mpv_close_waiting: Cell::new(false),
             queue_continuation: RefCell::new(None),
             queue_cont_fetching: Cell::new(false),
             queue_epoch: Cell::new(0),
@@ -2266,6 +2268,27 @@ impl MainWindow {
                     }
                 }
                 let keep_playing = !w.player_card.is_empty() && w.mpv_sync_gen.get() > 0;
+                if keep_playing {
+                    if let Some(sess) = w.mpv_session.borrow().as_ref() {
+                        if sess.standalone() && sess.is_alive() && !sess.handoff_ready() {
+                            if !w.mpv_close_waiting.replace(true) {
+                                sess.prepare_detach();
+                                let weak = Rc::downgrade(&w);
+                                let expected = sess.clone();
+                                glib::timeout_add_local_once(Duration::from_secs(5), move || {
+                                    if let Some(w) = weak.upgrade() {
+                                        let same = w.mpv_session.borrow().as_ref().map(|s| Arc::ptr_eq(s, &expected)).unwrap_or(false);
+                                        if same && w.mpv_close_waiting.replace(false) {
+                                            w.toast_overlay.add_toast(adw::Toast::new("MPV handoff timed out. Try closing again or stop playback first."));
+                                        }
+                                    }
+                                });
+                            }
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+                w.mpv_close_waiting.set(false);
                 w.reset_mpv_queue_tracking();
                 #[cfg(all(feature = "embedded-player", target_os = "linux"))]
                 w.retire_embedded_player();
@@ -4405,6 +4428,9 @@ impl MainWindow {
                             w.mpv_acked_gen.set(gen_num);
                         }
                     }
+                    MpvEvent::DetachReady => {
+                        if w.mpv_close_waiting.replace(false) { w.window.close(); }
+                    }
                     MpvEvent::PlaylistPos(mpv_idx) => {
                         let sync_gen = w.mpv_sync_gen.get();
                         if sync_gen > 0
@@ -4447,6 +4473,7 @@ impl MainWindow {
                         w.toast_overlay.add_toast(adw::Toast::new(&msg));
                     }
                     MpvEvent::ProcessExited => {
+                        w.mpv_close_waiting.set(false);
                         *w.mpv_session.borrow_mut() = None;
                         w.reset_mpv_queue_tracking();
                         w.player_card.set_loading(false);
@@ -7464,6 +7491,7 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::env::set_var("YR_TEST_STANDALONE_HELPER", &helper);
         std::env::set_var("YR_FIXTURE_WAVE", &wave);
+        std::env::set_var("YR_TEST_HOST_RESOLVER_WAVE", &wave);
         adw::init().unwrap();
         let app = adw::Application::builder().application_id("com.example.RustyDetachTest")
             .flags(gio::ApplicationFlags::NON_UNIQUE).build();
@@ -7487,6 +7515,7 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         session.load_queue(&[MpvQueueItem { video_id: "abcdefghijk".into(), title: "First".into() }], 0, true, w.mpv_sync_gen.get(), 0);
         wait_until(Duration::from_secs(20), || w.mpv_acked_gen.get() > 0 && w.mpv_became_active.get());
         w.window.close();
+        wait_until(Duration::from_secs(10), || session.test_detached());
         assert!(session.test_detached(), "window close must detach the active MPV session");
         assert!(!w.window.is_visible());
         let mut ipc = UnixStream::connect(&socket).expect("MPV must survive the actual window-close signal");
@@ -7497,6 +7526,7 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         drop(w);
         std::env::remove_var("YR_TEST_STANDALONE_HELPER");
         std::env::remove_var("YR_FIXTURE_WAVE");
+        std::env::remove_var("YR_TEST_HOST_RESOLVER_WAVE");
         let _ = std::fs::remove_dir_all(tmp);
     }
 

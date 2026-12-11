@@ -27,6 +27,7 @@ local req_counter = 0
 local active_req_id = nil
 local pending_hooks = {}
 local title_by_url = {}
+local yr_detached = false
 
 local function read_and_remove_json(path)
     if not path or path == '' then return nil end
@@ -158,8 +159,9 @@ mp.register_script_message('sync-queue', function(json_path)
 end)
 
 local function finish_resolve(req_id, data)
-    local hook = pending_hooks[req_id]
+    local pending = pending_hooks[req_id]
     pending_hooks[req_id] = nil
+    local hook = pending and pending.hook
 
     if hook then
         if req_id == active_req_id and data then
@@ -204,13 +206,36 @@ local function finish_resolve(req_id, data)
 end
 
 mp.register_script_message('resolved', function(req_id, json_path)
-    finish_resolve(req_id, read_and_remove_json(json_path))
+    local data = read_and_remove_json(json_path)
+    if not yr_detached then finish_resolve(req_id, data) end
 end)
 
 mp.register_script_message('set-default-quality', function(quality)
     if quality == '360p' or quality == '720p' or quality == '1080p' or quality == 'audio' then
         yr_default_quality = quality
     end
+end)
+
+local function resolve_standalone(req_id, pending)
+    mp.command_native_async({
+        name = 'subprocess', playback_only = true, capture_stdout = true,
+        args = {yr_standalone_resolver, '--mpv-resolve', pending.path, yr_default_quality, pending.format},
+    }, function(success, result)
+        local data = success and result and result.status == 0 and utils.parse_json(result.stdout or '') or nil
+        finish_resolve(req_id, data or {ok = false})
+    end)
+end
+
+mp.register_script_message('detach-resolver', function()
+    if not yr_standalone_resolver then return end
+    if not yr_detached then
+        yr_detached = true
+        -- Restart a still-pending request with the helper. Late Rusty replies
+        -- are ignored, so the load hook is continued exactly once.
+        local pending = active_req_id and pending_hooks[active_req_id]
+        if pending then resolve_standalone(active_req_id, pending) end
+    end
+    mp.commandv('script-message', 'yr-detach-ready')
 end)
 
 mp.add_hook('on_load', 10, function(hook)
@@ -231,16 +256,10 @@ mp.add_hook('on_load', 10, function(hook)
     req_counter = req_counter + 1
     local req_id = tostring(req_counter)
     active_req_id = req_id
-    pending_hooks[req_id] = hook
+    pending_hooks[req_id] = {hook = hook, path = path, format = ytdl_fmt or ''}
     hook:defer()
-    if yr_standalone_resolver then
-        mp.command_native_async({
-            name = 'subprocess', playback_only = true, capture_stdout = true,
-            args = {yr_standalone_resolver, '--mpv-resolve', path, yr_default_quality, ytdl_fmt or ''},
-        }, function(success, result)
-            local data = success and result and result.status == 0 and utils.parse_json(result.stdout or '') or nil
-            finish_resolve(req_id, data or {ok = false})
-        end)
+    if yr_detached then
+        resolve_standalone(req_id, pending_hooks[req_id])
     else
         mp.commandv('script-message', 'yr-resolve', req_id, path, ytdl_fmt or '')
     end
@@ -275,6 +294,7 @@ pub enum MpvEvent {
     Pause(bool),
     PlaylistPos(usize),
     QueueSynced(u64),
+    DetachReady,
     TrackEnded,
     Idle(bool),
     Error(String),
@@ -325,6 +345,7 @@ pub struct MpvSession {
     process: Arc<Mutex<Option<Child>>>,
     is_running: Arc<AtomicBool>,
     detached: Arc<AtomicBool>,
+    handoff_ready: Arc<AtomicBool>,
     standalone: bool,
 }
 
@@ -458,6 +479,7 @@ impl MpvSession {
         let process_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let is_running = Arc::new(AtomicBool::new(true));
         let detached = Arc::new(AtomicBool::new(false));
+        let handoff_ready = Arc::new(AtomicBool::new(false));
 
         let player_raw = settings.external_player.trim();
         let player_str = if player_raw.is_empty() {
@@ -481,6 +503,7 @@ impl MpvSession {
         let running_for_task = is_running.clone();
         let quality_for_task = default_quality.clone();
         let detached_for_task = detached.clone();
+        let handoff_for_task = handoff_ready.clone();
 
         let spawn_to_ipc = crate::diagnostics::Span::new("mpv_spawn_to_ipc");
         runtime.spawn(async move {
@@ -701,6 +724,10 @@ impl MpvSession {
                                         }
                                     }
                                 }
+                                "yr-detach-ready" => {
+                                    handoff_for_task.store(true, Ordering::SeqCst);
+                                    let _ = ev_tx.send(MpvEvent::DetachReady).await;
+                                }
                                 "yr-queue-synced" => {
                                     if let Some(gen_num) = args
                                         .get(1)
@@ -772,7 +799,18 @@ impl MpvSession {
                                         };
 
                                         let span = crate::diagnostics::Span::new("mpv_resolve_stream");
+                                        #[cfg(not(test))]
                                         let result = eng.resolve_playback_for_mpv(&vid_id, def_q, fmt_opt, span.id()).await;
+                                        #[cfg(test)]
+                                        let result = if let Ok(path) = std::env::var("YR_TEST_HOST_RESOLVER_WAVE") {
+                                            if let Ok(delay) = std::env::var("YR_TEST_HOST_RESOLVER_DELAY_MS") {
+                                                tokio::time::sleep(tokio::time::Duration::from_millis(delay.parse().unwrap_or(0))).await;
+                                            }
+                                            Ok(crate::player::mpv::ResolvedPlayback {
+                                                primary_url: path, audio_url: None, user_agent: String::new(), referer: String::new(),
+                                                is_audio_only: true, duration_secs: None, title: "Fixture".into(), ytdl_json: None,
+                                            })
+                                        } else { eng.resolve_playback_for_mpv(&vid_id, def_q, fmt_opt, span.id()).await };
                                         span.finish(if result.is_ok() { "ok" } else { "error" });
                                         match result {
                                             Ok(resolved) => {
@@ -939,6 +977,7 @@ impl MpvSession {
             process: process_slot,
             is_running,
             detached,
+            handoff_ready,
             standalone,
         })
     }
@@ -953,6 +992,12 @@ impl MpvSession {
     }
 
     pub fn standalone(&self) -> bool { self.standalone }
+    pub fn handoff_ready(&self) -> bool { self.handoff_ready.load(Ordering::SeqCst) }
+    pub fn prepare_detach(&self) {
+        if self.standalone && self.is_alive() {
+            self.send_json(json!({"command": ["script-message-to", "yr_bridge", "detach-resolver"]}));
+        }
+    }
 
     #[cfg(all(test, feature = "embedded-player", target_os = "linux"))]
     pub(crate) fn test_socket(&self) -> PathBuf { self.ipc_dir.join("mpv.sock") }
@@ -962,7 +1007,7 @@ impl MpvSession {
     /// Transfer ownership of a fully initialized MPV to the desktop. Its Lua
     /// bridge performs per-video resolution and removes its own session files.
     pub fn detach(&self) -> bool {
-        if !self.standalone || !self.is_alive() { return false; }
+        if !self.standalone || !self.is_alive() || !self.handoff_ready() { return false; }
         if let Ok(mut guard) = self.process.lock() {
             if guard.is_none() || !self.is_alive() { return false; }
             self.detached.store(true, Ordering::SeqCst);
@@ -1374,6 +1419,7 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         std::env::set_var("YR_TEST_STANDALONE_HELPER", &helper);
         std::env::set_var("YR_FIXTURE_CALLS", &calls);
         std::env::set_var("YR_FIXTURE_WAVE", &wave);
+        std::env::set_var("YR_TEST_HOST_RESOLVER_WAVE", &wave);
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let engine = Arc::new(Engine::new(&root.join("cache")));
         let settings = AppSettings { standalone_mpv: true, external_player: "mpv --no-config --vo=null --ao=null".into(), ..AppSettings::default() };
@@ -1407,6 +1453,11 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(loaded && synced, "first file must load and queue must be acknowledged");
+        assert!(!calls.exists(), "the helper must not run while Rusty is open");
+        session.prepare_detach();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.handoff_ready() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(20)); }
+        assert!(session.handoff_ready(), "MPV must acknowledge the handoff before Rusty exits");
         assert!(session.detach(), "fully initialized standalone MPV should detach");
         drop(session);
         drop(rx);
@@ -1415,17 +1466,15 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         // a fresh helper, retaining the selected quality.
         let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline {
-            if std::fs::read_to_string(&calls).unwrap_or_default().lines().count() >= 2 { break; }
+            if std::fs::read_to_string(&calls).unwrap_or_default().lines().count() >= 1 { break; }
             std::thread::sleep(Duration::from_millis(50));
         }
         let records: Vec<Vec<String>> = std::fs::read_to_string(&calls).unwrap_or_default().lines()
             .map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert!(records.len() >= 2, "the next video must invoke a new helper after Rusty exits: {records:?}");
+        assert_eq!(records.len(), 1, "only the video after handoff should invoke the helper: {records:?}");
         assert_eq!(records[0][0], "--mpv-resolve");
-        assert!(records[0][1].contains("abcdefghijk"));
-        assert!(records[1][1].contains("lmnopqrstuv"));
+        assert!(records[0][1].contains("lmnopqrstuv"));
         assert_eq!(records[0][2], "720p");
-        assert_eq!(records[1][2], "720p");
         let mut stream = StdUnixStream::connect(&socket).expect("MPV must remain alive after Rusty exits");
         writeln!(stream, "{}", json!({"command":["quit"]})).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1434,6 +1483,7 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         std::env::remove_var("YR_TEST_STANDALONE_HELPER");
         std::env::remove_var("YR_FIXTURE_CALLS");
         std::env::remove_var("YR_FIXTURE_WAVE");
+        std::env::remove_var("YR_TEST_HOST_RESOLVER_WAVE");
         let _ = std::fs::remove_dir_all(root);
     }
 
