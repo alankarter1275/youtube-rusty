@@ -1441,6 +1441,7 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         session.load_queue(&[
             MpvQueueItem { video_id: "abcdefghijk".into(), title: "First".into() },
             MpvQueueItem { video_id: "lmnopqrstuv".into(), title: "Second".into() },
+            MpvQueueItem { video_id: "wxyzABCDEFG".into(), title: "Third".into() },
         ], 0, true, 1, 0);
         let deadline = Instant::now() + Duration::from_secs(25);
         let mut loaded = false;
@@ -1454,6 +1455,24 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         }
         assert!(loaded && synced, "first file must load and queue must be acknowledged");
         assert!(!calls.exists(), "the helper must not run while Rusty is open");
+        while rx.try_recv().is_ok() {}
+        session.set_playlist_pos(1);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut second_started = false;
+        let mut second_loaded = false;
+        while Instant::now() < deadline && !second_loaded {
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    MpvEvent::Loading => second_started = true,
+                    MpvEvent::Loaded if second_started => second_loaded = true,
+                    MpvEvent::Error(error) => panic!("second video failed: {error}"),
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(second_loaded, "changing track while Rusty is open must load through the host resolver");
+        assert!(!calls.exists(), "changing tracks while Rusty is open must not start the helper");
         session.prepare_detach();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !session.handoff_ready() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(20)); }
@@ -1462,7 +1481,7 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         drop(session);
         drop(rx);
         runtime.shutdown_timeout(Duration::from_secs(3));
-        // After Rusty's runtime and session are gone, the second track must use
+        // After Rusty's runtime and session are gone, the third track must use
         // a fresh helper, retaining the selected quality.
         let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline {
@@ -1473,7 +1492,7 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
             .map(|line| serde_json::from_str(line).unwrap()).collect();
         assert_eq!(records.len(), 1, "only the video after handoff should invoke the helper: {records:?}");
         assert_eq!(records[0][0], "--mpv-resolve");
-        assert!(records[0][1].contains("lmnopqrstuv"));
+        assert!(records[0][1].contains("wxyzABCDEFG"));
         assert_eq!(records[0][2], "720p");
         let mut stream = StdUnixStream::connect(&socket).expect("MPV must remain alive after Rusty exits");
         writeln!(stream, "{}", json!({"command":["quit"]})).unwrap();
