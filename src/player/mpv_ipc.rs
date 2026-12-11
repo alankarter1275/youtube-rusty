@@ -349,6 +349,15 @@ pub struct MpvSession {
     standalone: bool,
 }
 
+// Closing an IPC socket can happen before MPV has actually exited. A single
+// try_wait followed by dropping Child loses the ability to collect its exit
+// status, leaving a zombie while Rusty remains the parent. Never block GTK or
+// the Tokio runtime; an OS thread waits without keeping playback alive or
+// killing a deliberately detached player.
+fn reap_child_in_background(mut child: Child) {
+    std::thread::spawn(move || { let _ = child.wait(); });
+}
+
 fn youtube_watch_url(video_id: &str) -> String {
     format!("https://www.youtube.com/watch?v={video_id}")
 }
@@ -959,8 +968,8 @@ impl MpvSession {
 
                 running_read.store(false, Ordering::SeqCst);
                 if let Ok(mut guard) = proc_cleanup.lock() {
-                    if let Some(mut c) = guard.take() {
-                        let _ = c.try_wait();
+                    if let Some(child) = guard.take() {
+                        reap_child_in_background(child);
                     }
                 }
                 if !detached_cleanup.load(Ordering::SeqCst) { let _ = std::fs::remove_dir_all(&dir_cleanup); }
@@ -1011,7 +1020,7 @@ impl MpvSession {
         if let Ok(mut guard) = self.process.lock() {
             if guard.is_none() || !self.is_alive() { return false; }
             self.detached.store(true, Ordering::SeqCst);
-            let _ = guard.take(); // Child::drop does not kill or wait.
+            if let Some(child) = guard.take() { reap_child_in_background(child); }
             true
         } else { false }
     }
@@ -1580,6 +1589,62 @@ print(json.dumps({'ok': True, 'load_url': os.environ['YR_FIXTURE_WAVE'], 'title'
         assert!(called.exists(), "handoff must restart the pending request with the helper");
         assert!(playing, "MPV must load and play the pending video after Rusty's runtime exits");
         for key in ["YR_TEST_STANDALONE_HELPER", "YR_FIXTURE_WAVE", "YR_FIXTURE_CALLS", "YR_TEST_HOST_RESOLVER_WAVE", "YR_TEST_HOST_RESOLVER_DELAY_MS"] { std::env::remove_var(key); }
+    }
+
+    // Mimic MPV closing the IPC socket before the process actually exits. The
+    // parent stays alive throughout, reproducing the try_wait(None) race.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires python3 and Linux /proc"]
+    fn mpv_ipc_disconnect_reaps_exited_children() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("yr-reap-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-mpv");
+        std::fs::write(&fake, r#"#!/usr/bin/env python3
+import socket, sys, time
+path = next(x.split('=', 1)[1] for x in sys.argv if x.startswith('--input-ipc-server='))
+s = socket.socket(socket.AF_UNIX)
+s.bind(path)
+s.listen(1)
+client, _ = s.accept()
+time.sleep(0.5)
+client.close()
+s.close()
+time.sleep(1.0)
+"#).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let engine = Arc::new(Engine::new(&dir.join("cache")));
+        let settings = AppSettings { external_player: fake.to_string_lossy().into_owned(), ..AppSettings::default() };
+        for _ in 0..3 {
+            let (tx, rx) = async_channel::unbounded();
+            let session = MpvSession::spawn(&runtime, engine.clone(), &settings, tx);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let pid = loop {
+                if let Some(id) = session.process.lock().unwrap().as_ref().map(|child| child.id()) { break id; }
+                assert!(Instant::now() < deadline, "fake MPV failed to start");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let mut disconnected = false;
+            while Instant::now() < deadline && !disconnected {
+                while let Ok(event) = rx.try_recv() {
+                    if matches!(event, MpvEvent::ProcessExited) { disconnected = true; }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(disconnected, "expected IPC disconnect");
+            assert!(PathBuf::from(format!("/proc/{pid}")).exists(), "fixture must still run after closing its socket");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while PathBuf::from(format!("/proc/{pid}")).exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!PathBuf::from(format!("/proc/{pid}")).exists(), "MPV must be reaped while Rusty remains running");
+            drop(session);
+        }
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
 }
